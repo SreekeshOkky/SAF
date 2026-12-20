@@ -42,11 +42,12 @@ from .compose import (
 REDIS_IMAGE = "redis:7-alpine"
 AUDITED = ("gateway", "executor", "docker-proxy")
 GATEWAY_ALIAS = "gateway"
+CLIENT_TOKEN_FILE = "saf_client_token"
 
 # The executors' Redis user: the job stream and result lists, and only the
 # commands the worker loop sends.
 EXECUTOR_COMMANDS = (
-    "+ping +hello +client|setinfo +xgroup|create +xreadgroup +xautoclaim +xack +xdel "
+    "+ping +hello +client|setinfo +xgroup|create +xreadgroup +xautoclaim +xclaim +xack +xdel "
     "+exists +lpush +expire +multi +exec"
 )
 
@@ -126,6 +127,18 @@ def render_cluster(
     else:
         source = _secret_once(secrets_dir, "saf_node_token", lambda: pysecrets.token_urlsafe(32))
     secrets["saf_node_token"] = {"file": source}
+
+    # The gateways' client API is reachable from the agents' network, so in this
+    # profile it always needs a token; agents never get this one.
+    if config.gateway.client_token is None:
+        secrets["saf_client_token"] = {
+            "file": _secret_once(
+                secrets_dir, CLIENT_TOKEN_FILE, lambda: pysecrets.token_urlsafe(32)
+            )
+        }
+        resolved.setdefault("gateway", {})["client_token"] = {
+            "file": "/run/secrets/saf_client_token"
+        }
 
     bus = resolved.setdefault("bus", {}) or {}
     resolved["bus"] = bus

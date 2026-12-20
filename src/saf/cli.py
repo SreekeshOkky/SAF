@@ -223,6 +223,9 @@ def up(
         ports = [config.gateway.port + n for n in range(config.cluster.gateways)]
     urls = ", ".join(f"http://{host}:{p}" for p in ports)
     typer.secho(f"SAF is up at {urls}", fg="green")
+    if config.profile == "cluster" and config.gateway.client_token is None:
+        token_file = rendered.out_dir / "secrets" / "saf_client_token"
+        typer.echo(f"Client API token (Authorization: Bearer ...): {token_file}")
     typer.echo(f"Next: saf chat {path}   Stop: saf down {path}")
 
 
@@ -253,6 +256,11 @@ def k8s(
     ns = config.kubernetes.namespace
     typer.echo(f"Next: kubectl apply -f {r.manifests} && kubectl apply -f {r.secrets}")
     typer.echo(f"Then: kubectl -n {ns} port-forward svc/saf-gateway 8080")
+    if config.gateway.client_token is None:
+        typer.echo(
+            "The client API needs a bearer token: the client-token key of the saf-gateway "
+            f"Secret in {r.secrets}"
+        )
 
 
 @app.command()

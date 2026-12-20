@@ -207,6 +207,23 @@ def test_agent_cannot_reach_redis_executors_or_the_internet(cluster):
     assert "env-has-key False" in r.stdout and "docker False" in r.stdout
 
 
+def test_agent_cannot_use_the_client_api(cluster):
+    """Agents share a network with the gateways' client API, which records approvals."""
+    token = _token(cluster)
+    r = cluster.exec(
+        cluster.container("agent"),
+        f"""
+        import httpx
+        for auth in [None, "Bearer {token}"]:
+            headers = {{"authorization": auth}} if auth else {{}}
+            r = httpx.post("http://gateway:8080/v1/sessions", headers=headers, timeout=5)
+            print("status", r.status_code)
+        """,
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["status", "401", "status", "401"], r.stdout
+
+
 def test_agent_egress_needs_the_allowlist(cluster):
     # The agent process sets HTTPS_PROXY to this URL with the node token.
     token = _token(cluster)

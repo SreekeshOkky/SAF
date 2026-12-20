@@ -25,7 +25,7 @@ The `cluster` profile runs several gateways, agents and executors that share one
 - **A turn**: the gateway that gets the request loads the session, sends the prompt or the approval decisions with the history to any agent (`POST /turn`), saves what comes back, and records the calls that now wait for approval.
 - **Model calls and gateway tools**: the agent calls the gateways' internal API with the node token and the session id. The gateway refuses session ids that clients didn't create.
 - **`run_python`**: the agent sends the code to a gateway, never to Redis. The gateway checks the session and, when `run_python` is in `approvals.ask`, that the client approved exactly this call and code, then puts the job on the Redis stream. Unlike the `compose` profile, `run_python` approvals are enforced outside the agent.
-- **Jobs**: executors read the stream with a consumer group, so each job goes to one executor. A job that an executor took but didn't finish within the sandbox time limit plus `cluster.job_grace` seconds is taken by another (at least once: a job can run twice if an executor dies after running it and before replying).
+- **Jobs**: executors read the stream with a consumer group, so each job goes to one executor. While a job runs, its executor renews its claim every `cluster.job_grace / 3` seconds; a job whose executor stopped renewing for `cluster.job_grace` seconds is taken by another, and gateways wait long enough for that second run (at least once: a job can run twice if an executor dies after running it and before replying).
 
 ## On one host: `saf up`
 
@@ -47,7 +47,7 @@ uv run saf chat config.yaml
 uv run saf down config.yaml        # also deletes the generated passwords
 ```
 
-`saf up` starts Redis with generated ACL users (the default user is off), four Docker networks (only the egress network reaches the internet), gateway nodes `gateway-1..N` on `gateway.port`, `gateway.port + 1`, and so on, and replicated agents and executors. A single Docker proxy holds the Docker socket, as in the `compose` profile. Generated passwords and the node token are written once to `.saf/secrets/` and reused by later `saf up` runs.
+`saf up` starts Redis with generated ACL users (the default user is off), four Docker networks (only the egress network reaches the internet), gateway nodes `gateway-1..N` on `gateway.port`, `gateway.port + 1`, and so on, and replicated agents and executors. A single Docker proxy holds the Docker socket, as in the `compose` profile. Generated passwords, the node token and (if `gateway.client_token` is not set) the client token are written once to `.saf/secrets/` and reused by later `saf up` runs. Cluster gateways always require a client token, because agents share a network with the client API; `saf chat` finds the generated one.
 
 Put a load balancer in front of the gateway ports, or point clients at any one of them.
 
@@ -77,7 +77,7 @@ Put a load balancer in front of the gateway ports, or point clients at any one o
    kubectl -n saf port-forward svc/saf-gateway 8080
    ```
 
-`saf.yaml` holds no secret values. `secrets.yaml` (mode 0600) holds the generated Redis passwords and node token and, unless you pass `--no-keys`, your model keys read from the environment. Apply it and keep it out of version control; running `saf k8s` again reuses its generated values.
+`saf.yaml` holds no secret values. `secrets.yaml` (mode 0600) holds the generated Redis passwords, node token and client token (the `client-token` key, unless you set `gateway.client_token`) and, unless you pass `--no-keys`, your model keys read from the environment. Apply it and keep it out of version control; running `saf k8s` again reuses its generated values.
 
 What the manifests set up:
 
@@ -95,7 +95,7 @@ To use your own Redis, set `kubernetes.redis: false` and `bus.url` (and `bus.exe
 
 ```
 user gateway on >PASSWORD resetchannels ~saf:* +@all -@dangerous
-user executor on >PASSWORD resetchannels ~saf:jobs ~saf:result:* -@all +ping +hello +client|setinfo +xgroup|create +xreadgroup +xautoclaim +xack +xdel +exists +lpush +expire +multi +exec
+user executor on >PASSWORD resetchannels ~saf:jobs ~saf:result:* -@all +ping +hello +client|setinfo +xgroup|create +xreadgroup +xautoclaim +xclaim +xack +xdel +exists +lpush +expire +multi +exec
 ```
 
 ## Tests

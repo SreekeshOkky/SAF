@@ -344,8 +344,9 @@ def _resolved_config(raw: dict[str, Any], config: SAFConfig) -> dict[str, Any]:
     resolved["credentials"] = creds
     gateway = resolved.setdefault("gateway", {}) or {}
     resolved["gateway"] = gateway
-    if config.gateway.client_token is not None:
-        gateway["client_token"] = {"file": "/run/saf/gateway/client-token"}
+    # Always: the cluster's client API refuses to run without a token (saf k8s
+    # generates one when the config has none).
+    gateway["client_token"] = {"file": "/run/saf/gateway/client-token"}
     gateway["audit"] = {"sink": "stdout"}
     resolved["bus"] = {
         "url": {"file": "/run/saf/gateway/bus-url"},
@@ -375,6 +376,8 @@ def _previous_secrets(path: Path) -> dict[str, str]:
         name, data = doc.get("metadata", {}).get("name"), doc.get("stringData") or {}
         if name == "saf-node" and data.get("token"):
             found["node"] = data["token"]
+        if name == "saf-gateway" and data.get("client-token"):
+            found["client"] = data["client-token"]
         for secret, role in (("saf-gateway", "gateway"), ("saf-executor", "executor")):
             m = re.match(rf"redis://{role}:([^@]+)@saf-redis:", data.get("bus-url", ""))
             if name == secret and m:
@@ -590,6 +593,9 @@ def render_kubernetes(
             gateway_data["client-token"] = token.resolve()
         else:
             key_commands.append(f"client-token=<{token.describe()}>")
+    else:
+        # Every pod in the cluster can reach port 8080, so the API always needs a token.
+        gateway_data["client-token"] = old.get("client") or pysecrets.token_urlsafe(32)
     executor_url = ""
     if k8s.redis:
         gateway_data["bus-url"] = f"redis://gateway:{redis_pw['gateway']}@saf-redis:6379/0"

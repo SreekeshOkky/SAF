@@ -545,3 +545,48 @@ def test_root_dockerfile_matches_the_one_saf_up_builds():
 
     root = Path(__file__).resolve().parents[1] / "Dockerfile"
     assert root.read_text().endswith(DOCKERFILE_FROM_SOURCE)
+
+
+def test_client_token_is_generated_when_not_configured(tmp_path, monkeypatch):
+    text = CONFIG.replace("  client_token: {env: SAF_K8S_CLIENT}\n", "")
+    config, r = _render(tmp_path, monkeypatch, text)
+    gateway = next(
+        d
+        for d in yaml.safe_load_all(r.secrets.read_text())
+        if d["metadata"]["name"] == "saf-gateway"
+    )
+    token = gateway["stringData"]["client-token"]
+    assert len(token) > 30
+    _, again = _render(tmp_path, monkeypatch, text)
+    assert token in again.secrets.read_text()  # reused
+
+
+async def test_sweep_removes_only_pods_older_than_any_live_run():
+    from datetime import UTC, datetime, timedelta
+
+    from saf.config.models import SandboxConfig
+
+    now = datetime.now(UTC)
+    pods = {
+        "old": now - timedelta(hours=1),
+        "young": now - timedelta(seconds=30),
+    }
+    deleted = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            assert req.url.params["labelSelector"] == "saf.dev/sandbox=1"
+            items = [
+                {"metadata": {"name": n, "creationTimestamp": t.strftime("%Y-%m-%dT%H:%M:%SZ")}}
+                for n, t in pods.items()
+            ]
+            return httpx.Response(200, json={"items": items})
+        deleted.append(req.url.path.rsplit("/", 1)[1])
+        return httpx.Response(200, json={})
+
+    backend = KubernetesBackend(SandboxConfig(), "saf-sandbox", api="https://k", token="t")
+    async with httpx.AsyncClient(
+        base_url="https://k", transport=httpx.MockTransport(handler)
+    ) as client:
+        assert await backend.sweep(client) == 1
+    assert deleted == ["old"]

@@ -158,7 +158,7 @@ Replica counts and settings for the `cluster` profile (see [cluster.md](cluster.
 | `agents` | `2` | Agent nodes. |
 | `executors` | `2` | Executor nodes. |
 | `node_token` | generated | A secret reference shared by gateways and agents. `saf up` and `saf k8s` generate one if you leave it out. |
-| `job_grace` | `30` | Seconds past the sandbox time limit before another executor takes over a job. |
+| `job_grace` | `30` | Seconds without a renewal from a job's executor before another executor takes it over (executors renew every `job_grace / 3` seconds while a job runs). |
 
 ## `bus`
 

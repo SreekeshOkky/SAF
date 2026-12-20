@@ -22,6 +22,7 @@ import asyncio
 import os
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,8 @@ CONTAINER = "sandbox"
 SANDBOX_SERVICE_ACCOUNT = "saf-sandbox"
 # Extra time on top of the run's limit for the pod to start and stop.
 DEADLINE_SLACK = 60
+# How often an executor looks for sandbox pods left by executors that died.
+SWEEP_EVERY = 300.0
 
 
 def _user(user: str) -> tuple[int, int]:
@@ -134,6 +137,7 @@ class KubernetesBackend:
         self.api = api or (f"https://{host}:{port}" if host else "")
         self._token = token
         self.ca = ca if ca is not None else str(SA_DIR / "ca.crt")
+        self._last_sweep = 0.0
 
     def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
         if not self.api:
@@ -165,6 +169,34 @@ class KubernetesBackend:
             rc = await client.get(f"/apis/node.k8s.io/v1/runtimeclasses/{self.runtime_class}")
             if rc.status_code == 404:
                 raise SandboxUnavailable(f"RuntimeClass {self.runtime_class!r} does not exist")
+            await self.sweep(client)
+
+    async def sweep(self, client: httpx.AsyncClient) -> int:
+        """Delete sandbox pods (and so their ConfigMaps) left by executors that died.
+
+        A live executor is done with its pod within ``deadline_seconds + 10`` of
+        creating it, so only pods older than that, with room to spare, are removed.
+        """
+        self._last_sweep = time.monotonic()
+        r = await client.get(self._ns("pods"), params={"labelSelector": f"{SANDBOX_LABEL}=1"})
+        if r.status_code != 200:
+            return 0
+        cutoff = time.time() - deadline_seconds(self.config) - 2 * DEADLINE_SLACK
+        removed = 0
+        for pod in r.json().get("items") or []:
+            meta = pod.get("metadata") or {}
+            try:
+                created = datetime.fromisoformat(
+                    meta["creationTimestamp"].replace("Z", "+00:00")
+                ).timestamp()
+            except (KeyError, ValueError, AttributeError):
+                continue
+            if created < cutoff:
+                await client.delete(
+                    self._ns("pods", meta["name"]), params={"gracePeriodSeconds": "0"}
+                )
+                removed += 1
+        return removed
 
     async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
         if mounts:
@@ -204,6 +236,11 @@ class KubernetesBackend:
                 text = logs.text if logs.status_code == 200 else ""
             finally:
                 await client.delete(self._ns("pods", name), params={"gracePeriodSeconds": "0"})
+                if time.monotonic() - self._last_sweep > SWEEP_EVERY:
+                    try:
+                        await self.sweep(client)
+                    except httpx.HTTPError:
+                        pass
         raw = text.encode()
         cut = len(raw) > lim.output
         return RunResult(

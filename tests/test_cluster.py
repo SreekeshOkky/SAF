@@ -130,7 +130,10 @@ async def test_jobs_spread_over_executors(redis):
         await asyncio.wait_for(asyncio.gather(*tasks), 10)
 
 
-async def test_job_of_a_dead_executor_is_taken_over(redis):
+async def test_job_of_a_dead_executor_is_taken_over(redis, monkeypatch):
+    import saf.cluster.bus as bus_mod
+
+    monkeypatch.setattr(bus_mod, "CLAIM_CHECK", 0.2)
     bus = JobBus(redis)
     await bus.ensure_group()
     # An executor reads the job and dies before answering.
@@ -303,3 +306,150 @@ async def test_agent_node_needs_node_token(tmp_path):
         headers={"x-saf-node-token": NODE},
     )
     assert r.status_code == 400
+
+
+# ---- review fixes ----------------------------------------------------------------
+
+
+def _client_app(redis, handler):
+    return create_cluster_client_app(
+        RedisState(redis),
+        RedisBudget(redis, BudgetConfig()),
+        AuditLog(AuditConfig(sink="none"), "g"),
+        "http://agent",
+        NODE,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+PENDING = [{"id": "c1", "tool": "github_comment", "args": {"body": "hi"}}]
+
+
+async def test_failed_approval_turn_can_be_retried(redis):
+    """A failing agent call after an approval must leave the calls waiting, not wedged."""
+    answers = [
+        httpx.Response(
+            200,
+            json={"reply": {"status": "needs_approval"}, "history": "[]", "pending": PENDING},
+        ),
+        httpx.Response(502, json={"error": "model down"}),
+        httpx.Response(200, json={"reply": {"status": "done"}, "history": "[]", "pending": []}),
+    ]
+    app = _client_app(redis, lambda req: answers.pop(0))
+    sid = (await gw(app, "POST", "/v1/sessions")).json()["session_id"]
+    r = await gw(app, "POST", f"/v1/sessions/{sid}/messages", json={"prompt": "x"})
+    assert r.json()["status"] == "needs_approval"
+    r = await gw(app, "POST", f"/v1/sessions/{sid}/approvals", json={"decisions": {"c1": True}})
+    assert r.status_code == 502
+    assert await RedisState(redis).waiting(sid) == {"c1"}  # back to waiting, not approved
+    r = await gw(app, "POST", f"/v1/sessions/{sid}/approvals", json={"decisions": {"c1": True}})
+    assert r.status_code == 200 and r.json()["status"] == "done"
+
+
+@pytest.mark.parametrize(
+    "body", [{"history": "[]"}, {"reply": "x", "history": "[]"}, {"reply": {}, "history": 3}]
+)
+async def test_malformed_agent_reply_is_a_502(redis, body):
+    app = _client_app(redis, lambda req: httpx.Response(200, json=body))
+    sid = (await gw(app, "POST", "/v1/sessions")).json()["session_id"]
+    r = await gw(app, "POST", f"/v1/sessions/{sid}/messages", json={"prompt": "x"})
+    assert r.status_code == 502 and "malformed" in r.json()["error"]
+
+
+async def test_turn_that_outlives_its_lock_still_answers(redis, monkeypatch):
+    import saf.cluster.client as client_mod
+
+    monkeypatch.setattr(client_mod, "TURN_TIMEOUT", 0.0)
+    monkeypatch.setattr(client_mod, "LOCK_SLACK", 0.2)
+
+    async def slow(req):
+        await asyncio.sleep(0.5)  # the lock expires meanwhile
+        return httpx.Response(200, json={"reply": {"status": "done"}, "history": "[]"})
+
+    app = _client_app(redis, slow)
+    sid = (await gw(app, "POST", "/v1/sessions")).json()["session_id"]
+    r = await gw(app, "POST", f"/v1/sessions/{sid}/messages", json={"prompt": "x"})
+    assert r.status_code == 200 and r.json()["status"] == "done"
+
+
+async def test_running_job_is_not_taken_from_a_live_executor(redis):
+    """A job that runs longer than claim_idle stays with its executor while it renews."""
+    bus = JobBus(redis)
+    await bus.ensure_group()
+    ran: list[str] = []
+
+    def runner(name):
+        async def run(job):
+            ran.append(name)
+            await asyncio.sleep(2.0)  # four times claim_idle
+            return {"exit_code": 0, "stdout": name}
+
+        return run
+
+    slow = Worker(redis, runner("slow"), consumer="slow", claim_idle=0.5)
+    slow_task = asyncio.create_task(slow.serve())
+    submitted = asyncio.create_task(bus.submit({"code": "x"}, 10))
+    await asyncio.sleep(0.3)  # the slow worker has it
+    other = Worker(redis, runner("other"), consumer="other", claim_idle=0.5)
+    other_task = asyncio.create_task(other.serve())
+    try:
+        assert (await submitted)["stdout"] == "slow"
+        assert ran == ["slow"]
+    finally:
+        slow.stopping.set()
+        other.stopping.set()
+        await asyncio.wait_for(asyncio.gather(slow_task, other_task), 10)
+
+
+async def test_stale_job_is_claimed_while_the_executor_is_busy(redis, monkeypatch):
+    import saf.cluster.bus as bus_mod
+
+    monkeypatch.setattr(bus_mod, "CLAIM_CHECK", 0.2)
+    bus = JobBus(redis)
+    await bus.ensure_group()
+    await redis.xadd(bus.stream, {"job": json.dumps({"job_id": "dead", "code": "x"})})
+    await redis.xreadgroup("executors", "dead", {bus.stream: ">"}, count=1)
+
+    async def run(job):
+        await asyncio.sleep(0.1)
+        return {"exit_code": 0, "stdout": job["job_id"]}
+
+    worker = Worker(redis, run, consumer="busy", claim_idle=0.5, concurrency=4)
+    task = asyncio.create_task(worker.serve())
+
+    async def keep_busy():
+        for i in range(10_000):
+            await redis.xadd(bus.stream, {"job": json.dumps({"job_id": f"b{i}", "code": "y"})})
+            await asyncio.sleep(0.05)
+
+    feeder = asyncio.create_task(keep_busy())
+    try:
+        got = await redis.blpop([bus.result_key("dead")], timeout=10)
+        assert got is not None and json.loads(got[1])["stdout"] == "dead"
+    finally:
+        feeder.cancel()
+        worker.stopping.set()
+        await asyncio.wait_for(task, 10)
+
+
+def test_job_wait_covers_a_takeover(tmp_path):
+    config = cluster_config(tmp_path, cluster={"job_grace": 30})
+    t = config.sandbox.limits.timeout
+    # Claimed job_grace after the first executor dies near the end, then a full second run.
+    assert config.job_wait >= (t + 60) + config.cluster.job_grace + (t + 60)
+
+
+async def test_cluster_gateway_needs_its_own_client_token(tmp_path, monkeypatch):
+    from saf.cluster.serve import serve_gateway_node
+
+    monkeypatch.setenv("SAF_T_NODE", NODE)
+    config = cluster_config(tmp_path, cluster={"node_token": {"env": "SAF_T_NODE"}})
+    with pytest.raises(RuntimeError, match="client_token is required"):
+        await serve_gateway_node(config, "http://agent")
+    config = cluster_config(
+        tmp_path,
+        cluster={"node_token": {"env": "SAF_T_NODE"}},
+        gateway={"audit": {"sink": "none"}, "client_token": {"env": "SAF_T_NODE"}},
+    )
+    with pytest.raises(RuntimeError, match="must differ"):
+        await serve_gateway_node(config, "http://agent")

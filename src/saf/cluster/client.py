@@ -26,6 +26,7 @@ from ..gateway.client import _bad_session
 from .store import RedisBudget, RedisState
 
 TURN_TIMEOUT = 900.0
+LOCK_SLACK = 120.0
 
 
 def create_cluster_client_app(
@@ -65,44 +66,63 @@ def create_cluster_client_app(
         if not await state.known(sid):
             return JSONResponse({"error": "unknown session"}, 404)
         started = time.monotonic()
+        # Outlives the agent request, so a slow turn still holds the lock when it saves.
+        lock = state.lock(sid, TURN_TIMEOUT + LOCK_SLACK)
+        if not await lock.acquire():
+            return JSONResponse({"error": "this session is busy with another turn"}, 409)
         try:
-            async with state.lock(sid, TURN_TIMEOUT):
-                history, pending = await state.load(sid)
-                if "prompt" in body and pending:
-                    return JSONResponse({"error": "answer the pending approvals first"}, 409)
-                if "decisions" in body:
-                    refused = await state.decide(sid, body["decisions"])
-                    if refused:
-                        return JSONResponse({"error": refused}, 409)
-                payload = {
-                    **body,
-                    "session_id": sid,
-                    "history": history.decode(),
-                    "pending": pending,
-                }
-                try:
-                    r = await agents.post("/turn", json=payload)
-                except httpx.HTTPError as e:
-                    await state.drop(sid)
-                    audit.write("client.error", session=sid, error=type(e).__name__)
-                    return JSONResponse({"error": "no agent node is reachable"}, 502)
-                data = (
-                    r.json()
-                    if r.headers.get("content-type", "").startswith("application/json")
-                    else {"error": r.text[:500]}
-                )
-                if r.status_code != 200:
-                    await state.drop(sid)
-                    audit.write("client.request", session=sid, status=r.status_code)
-                    return JSONResponse(data, r.status_code)
-                reply, new_pending = data["reply"], data.get("pending") or []
-                await state.save(sid, data["history"].encode(), new_pending)
-                if reply.get("status") == "needs_approval":
-                    await state.expect(sid, new_pending)
+            history, pending = await state.load(sid)
+            if "prompt" in body and pending:
+                return JSONResponse({"error": "answer the pending approvals first"}, 409)
+            if "decisions" in body:
+                refused = await state.decide(sid, body["decisions"])
+                if refused:
+                    return JSONResponse({"error": refused}, 409)
+
+            async def roll_back() -> None:
+                # The history and pending calls stay as they were. Put the pending
+                # calls back to waiting, so the person can decide again (or the
+                # session would refuse both a new prompt and new decisions).
+                if pending:
+                    await state.expect(sid, pending)
                 else:
                     await state.drop(sid)
-        except LockError:
-            return JSONResponse({"error": "this session is busy with another turn"}, 409)
+
+            payload = {**body, "session_id": sid, "history": history.decode(), "pending": pending}
+            try:
+                r = await agents.post("/turn", json=payload)
+            except httpx.HTTPError as e:
+                await roll_back()
+                audit.write("client.error", session=sid, error=type(e).__name__)
+                return JSONResponse({"error": "no agent node is reachable"}, 502)
+            try:
+                data = r.json()
+            except ValueError:
+                data = {"error": r.text[:500]}
+            if r.status_code != 200:
+                await roll_back()
+                audit.write("client.request", session=sid, status=r.status_code)
+                return JSONResponse(data, r.status_code)
+            try:
+                reply, new_history = data["reply"], data["history"]
+                new_pending = data.get("pending") or []
+                assert isinstance(reply, dict) and isinstance(new_history, str)
+                assert isinstance(new_pending, list)
+            except (KeyError, TypeError, AssertionError):
+                await roll_back()
+                audit.write("client.error", session=sid, error="bad agent reply")
+                return JSONResponse({"error": "the agent node sent a malformed reply"}, 502)
+            await state.save(sid, new_history.encode(), new_pending)
+            if reply.get("status") == "needs_approval":
+                await state.expect(sid, new_pending)
+            else:
+                await state.drop(sid)
+        finally:
+            try:
+                await lock.release()
+            except LockError:
+                # Expired: the turn took longer than the lock. Its result is saved.
+                audit.write("client.lock_expired", session=sid)
         audit.write(
             "client.request",
             session=sid,

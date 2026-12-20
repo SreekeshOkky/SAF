@@ -214,7 +214,7 @@ def create_app(
             started = time.monotonic()
             try:
                 result = await bus.submit(
-                    {"code": code, "session_id": session}, timeout=lim.timeout + 60
+                    {"code": code, "session_id": session}, timeout=config.job_wait
                 )
             except JobTimeout as e:
                 audit.write("job.timeout", session=session, code_sha=digest)

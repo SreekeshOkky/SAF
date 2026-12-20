@@ -2,9 +2,12 @@
 
 - ``submit`` (gateway): ``XADD`` the job, then wait on ``<prefix>:result:<job id>``.
 - ``Worker`` (executor): reads jobs with a consumer group, runs each, pushes the
-  result, and acknowledges it. A job taken by an executor that died is claimed by
-  another once it has been idle for its time limit plus ``grace`` (at least once:
-  a job can run twice if an executor stops after running it but before replying).
+  result, and acknowledges it. While a job runs its executor renews its claim
+  every ``claim_idle / 3`` seconds, so a slow start (an image pull, a pod being
+  scheduled) never hands a live job to another executor. A job whose executor
+  stopped renewing for ``claim_idle`` seconds is claimed by another (at least
+  once: a job can run twice if an executor stops after running it but before
+  replying).
 
 Agents never reach Redis. They send jobs to the gateway, which checks approvals
 and budgets first.
@@ -30,6 +33,7 @@ log = logging.getLogger("saf.bus")
 GROUP = "executors"
 RESULT_TTL = 300
 BLOCK_SLICE = 5.0  # seconds
+CLAIM_CHECK = 5.0  # seconds between looks for jobs of dead executors
 
 
 class JobBus:
@@ -74,7 +78,7 @@ class Worker:
         consumer: str,
         prefix: str = "saf",
         concurrency: int = 2,
-        claim_idle: float = 90.0,
+        claim_idle: float = 30.0,
     ):
         self.bus = JobBus(redis, prefix)
         self.r = redis
@@ -82,6 +86,7 @@ class Worker:
         self.consumer = consumer
         self.slots = asyncio.Semaphore(concurrency)
         self.claim_idle_ms = int(claim_idle * 1000)
+        self.renew_every = claim_idle / 3
         self.stopping = asyncio.Event()
         self.tasks: set[asyncio.Task] = set()
 
@@ -90,11 +95,14 @@ class Worker:
             job = json.loads(fields[b"job"])
             key = self.bus.result_key(job["job_id"])
             if not await self.r.exists(key):
+                renew = asyncio.create_task(self._renew(entry_id))
                 try:
                     result = await self.run_job(job)
                 except Exception as e:  # noqa: BLE001 - the caller sees the failure
                     log.exception("job failed")
                     result = {"error": f"the executor failed: {type(e).__name__}"}
+                finally:
+                    renew.cancel()
                 async with self.r.pipeline(transaction=True) as pipe:
                     pipe.lpush(key, json.dumps(result))
                     pipe.expire(key, RESULT_TTL)
@@ -105,6 +113,17 @@ class Worker:
             await self.r.xack(self.bus.stream, GROUP, entry_id)
             await self.r.xdel(self.bus.stream, entry_id)
             self.slots.release()
+
+    async def _renew(self, entry_id: bytes) -> None:
+        """Keep claiming a running job, so other executors see it is still alive."""
+        while True:
+            await asyncio.sleep(self.renew_every)
+            try:
+                await self.r.xclaim(
+                    self.bus.stream, GROUP, self.consumer, 0, [entry_id], justid=True
+                )
+            except Exception:  # noqa: BLE001 - a missed renewal can at worst run it twice
+                log.warning("could not renew the claim on job %s", entry_id)
 
     def _spawn(self, entry_id: bytes, fields: dict[bytes, bytes]) -> None:
         task = asyncio.create_task(self._handle(entry_id, fields))
@@ -124,7 +143,12 @@ class Worker:
 
     async def serve(self) -> None:
         await self.bus.ensure_group()
+        last_check = 0.0
         while not self.stopping.is_set():
+            # Also when busy, so a dead executor's job doesn't wait for a quiet moment.
+            if time.monotonic() - last_check >= CLAIM_CHECK:
+                last_check = time.monotonic()
+                await self._claim_stale()
             await self.slots.acquire()
             try:
                 got = await self.r.xreadgroup(
@@ -135,7 +159,6 @@ class Worker:
                 raise
             if not got:
                 self.slots.release()
-                await self._claim_stale()
                 continue
             for _, entries in got:
                 for entry_id, fields in entries:

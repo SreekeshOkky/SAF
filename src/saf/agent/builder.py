@@ -133,9 +133,12 @@ def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
     if config.tools.run_python.description:
         lines.append(config.tools.run_python.description)
 
+    # In the cluster profile the gateway may wait for a second executor to run it.
+    wait = lim.timeout + 90 if link.socket is not None else config.job_wait + 30
+
     async def run_python(ctx: RunContext[Any], code: str) -> str:
         headers = {SESSION_HEADER: CURRENT_SESSION.get(), TOOL_CALL_HEADER: ctx.tool_call_id or ""}
-        async with link.client(timeout=lim.timeout + 90) as client:
+        async with link.client(timeout=wait) as client:
             response = await client.post(
                 "/jobs", json={"code": code, "session_id": CURRENT_SESSION.get()}, headers=headers
             )

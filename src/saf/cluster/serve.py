@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import socket
 from pathlib import Path
@@ -41,6 +42,13 @@ def _redis(url_ref) -> Redis:
 
 async def serve_gateway_node(config: SAFConfig, agent_url: str, host: str = "0.0.0.0") -> None:
     node_token = _node_token(config)
+    # Agents share a network with the gateways, so the client API (which records
+    # approvals) must not be open to them: it always needs its own token.
+    if config.gateway.client_token is None:
+        raise RuntimeError("gateway.client_token is required on cluster gateway nodes")
+    token = config.gateway.client_token.resolve()
+    if hmac.compare_digest(token.encode(), node_token.encode()):
+        raise RuntimeError("gateway.client_token must differ from cluster.node_token")
     redis = _redis(config.bus.url)
     prefix = config.bus.prefix
     state = RedisState(redis, prefix, approval_timeout=config.approvals.timeout)
@@ -49,7 +57,6 @@ async def serve_gateway_node(config: SAFConfig, agent_url: str, host: str = "0.0
         config, state=state, budget=budget, bus=JobBus(redis, prefix), node_token=node_token
     )
     audit = internal.state.audit
-    token = config.gateway.client_token.resolve() if config.gateway.client_token else None
     public = create_cluster_client_app(state, budget, audit, agent_url, node_token, token)
     egress = None
     if config.gateway.egress.allow:
@@ -140,7 +147,7 @@ async def serve_executor_worker(
         consumer=node,
         prefix=config.bus.prefix,
         concurrency=concurrency,
-        claim_idle=config.sandbox.limits.timeout + config.cluster.job_grace,
+        claim_idle=config.cluster.job_grace,
     )
 
     async def heartbeat() -> None:

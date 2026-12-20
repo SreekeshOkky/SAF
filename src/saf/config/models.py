@@ -403,9 +403,9 @@ class ClusterConfig(_Strict):
     executors: int = Field(default=2, ge=1, le=64)
     node_token: SecretRef | None = None
     """Shared by gateways and agents to authenticate each other. ``saf up`` makes one."""
-    job_grace: float = 30.0
-    """A job an executor took but didn't finish within its time limit plus this is
-    handed to another executor."""
+    job_grace: float = Field(default=30.0, ge=1.0)
+    """Executors renew their claim on a running job every ``job_grace / 3`` seconds.
+    A job whose executor stopped renewing for this long is handed to another."""
 
 
 class KubernetesConfig(_Strict):
@@ -495,6 +495,17 @@ class SAFConfig(_Strict):
         if self.run_python_enabled and self.sandbox is None:
             self.sandbox = SandboxConfig()
         return self
+
+    @property
+    def job_wait(self) -> float:
+        """How long a cluster gateway (and the agent behind it) waits for a job's result.
+
+        Long enough for the worst case: the executor dies just before finishing (one
+        full run and its start-up), the job is claimed ``cluster.job_grace`` later
+        (plus the executors' 5s claim check), and runs again.
+        """
+        timeout = self.sandbox.limits.timeout if self.sandbox else 0.0
+        return 2 * (timeout + 60) + self.cluster.job_grace + 5
 
     @property
     def is_stack(self) -> bool:
