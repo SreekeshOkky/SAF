@@ -107,7 +107,7 @@ def create_app(
             CURRENT_SESSION.set(sid)
             try:
                 reply = await step(session.turn)
-            except ValueError as e:  # a pending approval, or answers that don't match
+            except turns.TurnStateError as e:  # a pending approval, or answers that don't match
                 return JSONResponse({"error": str(e)}, 409)
             except ModelHTTPError as e:
                 if e.status_code == 429 and "saf_budget_exceeded" in str(e.body):

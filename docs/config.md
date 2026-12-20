@@ -74,7 +74,7 @@ A brokered GitHub tool. The gateway holds the token and makes every call.
 
 ## `mcp`
 
-MCP servers the gateway connects to, keyed by a short name (lowercase letters, digits, `_`). The agent sees each tool as `<name>_<tool>`.
+MCP servers the gateway connects to, keyed by a short name (lowercase letters, digits, `_`). The agent sees each tool as `<name>_<tool>`, with characters other than letters, digits, `_` and `-` replaced by `_`. A tool whose name would be longer than 64 characters or is already taken is skipped and reported in the gateway's audit log.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -97,6 +97,8 @@ A server that cannot be reached at start is skipped and logged as `mcp.error`; t
 | `timeout` | `1h` | Pending approvals expire after this long. |
 
 In the `compose` profile, approvals for gateway tools (GitHub and MCP) are enforced by the gateway. For `run_python`, and in the `local` profile, the agent process asks; see SECURITY.md.
+
+The client API's `POST /v1/sessions/{id}/approvals` needs one decision for each waiting call, or nothing is recorded. If the resumed run fails, the agent rolls the whole turn back and the approvals lapse: send the prompt again. Approved tools may already have run by then. `saf chat` and `saf run` show every call in full, with control and invisible characters escaped.
 
 ## `gateway`
 

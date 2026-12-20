@@ -14,10 +14,15 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_core import to_jsonable_python
 
 
+class TurnStateError(ValueError):
+    """The request doesn't fit the turn's state (approvals pending, or wrong answers)."""
+
+
 @dataclass
 class Turn:
     history: list[ModelMessage] = field(default_factory=list)
     pending: list[dict[str, Any]] = field(default_factory=list)
+    start: int = 0  # length of ``history`` before the current turn's prompt
 
 
 def _usage(result: Any) -> dict[str, int]:
@@ -44,7 +49,8 @@ def _finish(turn: Turn, result: Any) -> dict[str, Any]:
 
 async def send(agent: Agent[Any, Any], turn: Turn, prompt: str) -> dict[str, Any]:
     if turn.pending:
-        raise ValueError("answer the pending approvals first")
+        raise TurnStateError("answer the pending approvals first")
+    turn.start = len(turn.history)
     return _finish(turn, await agent.run(prompt, message_history=turn.history))
 
 
@@ -52,15 +58,21 @@ async def answer(agent: Agent[Any, Any], turn: Turn, decisions: dict[str, bool])
     """Resume a paused turn. Every pending call needs a decision."""
     ids = {p["id"] for p in turn.pending}
     if not ids:
-        raise ValueError("nothing is waiting for approval")
+        raise TurnStateError("nothing is waiting for approval")
     if set(decisions) != ids:
-        raise ValueError(f"give a decision for each pending call: {sorted(ids)}")
+        raise TurnStateError(f"give a decision for each pending call: {sorted(ids)}")
     results = DeferredToolResults(
         approvals={
             cid: True if ok else ToolDenied("A person declined this call.")
             for cid, ok in decisions.items()
         }
     )
-    return _finish(
-        turn, await agent.run(message_history=turn.history, deferred_tool_results=results)
-    )
+    try:
+        result = await agent.run(message_history=turn.history, deferred_tool_results=results)
+    except BaseException:
+        # Roll the whole turn back, so the session can take a new prompt. Tools that
+        # were approved may already have run; the history no longer shows them.
+        turn.history = turn.history[: turn.start]
+        turn.pending = []
+        raise
+    return _finish(turn, result)

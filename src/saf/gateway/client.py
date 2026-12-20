@@ -91,13 +91,18 @@ def create_client_app(
 
     def _record(sid: str, response: Response) -> Response:
         """Note the approvals the agent asks for, so only those can be approved."""
-        if response.status_code == 200:
-            try:
-                data = json.loads(response.body)
-            except ValueError:
-                return response
-            if isinstance(data, dict) and data.get("status") == "needs_approval":
-                state.expect(sid, [c for c in data.get("approvals") or [] if isinstance(c, dict)])
+        if response.status_code == 404:  # the agent no longer has this session
+            state.end(sid)
+        if response.status_code != 200:
+            return response
+        try:
+            data = json.loads(response.body)
+        except ValueError:
+            return response
+        if isinstance(data, dict) and data.get("status") == "needs_approval":
+            state.expect(sid, [c for c in data.get("approvals") or [] if isinstance(c, dict)])
+        else:
+            state.drop(sid)
         return response
 
     @app.post("/v1/sessions")
@@ -110,7 +115,7 @@ def create_client_app(
                 return JSONResponse({"error": "the agent gave no session id"}, 502)
             if _bad_session(str(sid)):
                 return JSONResponse({"error": "the agent gave a bad session id"}, 502)
-            state.sessions.add(str(sid))
+            state.add(str(sid))
         return response
 
     @app.post("/v1/sessions/{sid}/messages")
@@ -134,9 +139,9 @@ def create_client_app(
             decisions = {str(k): bool(v) for k, v in decisions.items()}
         except (ValueError, KeyError, TypeError, AssertionError):
             return JSONResponse({"error": 'body must be {"decisions": {"<call id>": true}}'}, 400)
-        unknown = state.decide(sid, decisions)
-        if unknown:
-            return JSONResponse({"error": f"no pending approval for {sorted(unknown)}"}, 409)
+        refused = state.decide(sid, decisions)
+        if refused:
+            return JSONResponse({"error": refused}, 409)
         audit.write(
             "approval.decided",
             session=sid,
@@ -144,7 +149,12 @@ def create_client_app(
             denied=sorted(k for k, v in decisions.items() if not v),
         )
         body = json.dumps({"decisions": decisions}).encode()
-        return _record(sid, await forward("POST", f"/sessions/{sid}/approvals", body))
+        response = await forward("POST", f"/sessions/{sid}/approvals", body)
+        if response.status_code not in (200, 409):
+            # The resumed run failed and the agent rolled the turn back, so these
+            # approvals can't be used any more; the client sends the prompt again.
+            state.drop(sid)
+        return _record(sid, response)
 
     @app.delete("/v1/sessions/{sid}")
     async def end_session(sid: str):

@@ -11,6 +11,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +20,8 @@ import httpx
 
 from ..config.models import McpServer, SAFConfig
 from .github import MAX_RESULT, GitHubBroker, ToolError
+
+_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 
 
 @dataclass
@@ -58,38 +61,83 @@ class SessionState:
     session ids are real; model calls and tool calls for any other id are
     refused. Approvals are recorded here when the client gives them, and a
     gateway tool that needs approval runs only for the exact approved call.
+
+    A session the gateway hasn't seen for ``idle_timeout`` is forgotten (the
+    agent drops idle sessions on the same default), and at most
+    ``max_sessions`` are kept.
     """
 
     enforce: bool = False
     approval_timeout: float = 3600.0
-    sessions: set[str] = field(default_factory=set)
+    idle_timeout: float = 3600.0
+    max_sessions: int = 10_000
+    sessions: dict[str, float] = field(default_factory=dict)  # id -> last seen
     pending: dict[tuple[str, str], _Pending] = field(default_factory=dict)
 
+    def _prune(self) -> None:
+        now = time.monotonic()
+        stale = [s for s, seen in self.sessions.items() if now - seen > self.idle_timeout]
+        if len(self.sessions) - len(stale) >= self.max_sessions:
+            live = sorted((seen, s) for s, seen in self.sessions.items() if s not in stale)
+            stale += [s for _, s in live[: len(live) - self.max_sessions + 1]]
+        for s in stale:
+            self.end(s)
+        self.pending = {k: v for k, v in self.pending.items() if v.expires > now}
+
+    def add(self, session: str) -> None:
+        self._prune()
+        self.sessions[session] = time.monotonic()
+
     def known(self, session: str) -> bool:
-        return not self.enforce or session in self.sessions
+        if not self.enforce:
+            return True
+        if session not in self.sessions:
+            return False
+        if time.monotonic() - self.sessions[session] > self.idle_timeout:
+            self.end(session)
+            return False
+        self.sessions[session] = time.monotonic()
+        return True
+
+    def waiting(self, session: str) -> set[str]:
+        """Call ids in this session that wait for a decision."""
+        now = time.monotonic()
+        return {
+            k[1]
+            for k, v in self.pending.items()
+            if k[0] == session and not v.approved and v.expires > now
+        }
 
     def expect(self, session: str, calls: list[dict[str, Any]]) -> None:
-        """The agent asked the client to approve these calls."""
-        now = time.monotonic()
-        self.pending = {k: v for k, v in self.pending.items() if v.expires > now}
+        """The agent asked the client to approve these calls. They replace any earlier
+        batch for this session: the agent waits for one batch at a time."""
+        self._prune()
+        self.drop(session)
+        expires = time.monotonic() + self.approval_timeout
         for call in calls:
             key = (session, str(call.get("id")))
             self.pending[key] = _Pending(
-                args_digest(str(call.get("tool")), call.get("args")), now + self.approval_timeout
+                args_digest(str(call.get("tool")), call.get("args")), expires
             )
 
-    def decide(self, session: str, decisions: dict[str, bool]) -> list[str]:
-        """Record the client's answers; return call ids that were not pending."""
-        unknown = []
+    def decide(self, session: str, decisions: dict[str, bool]) -> str | None:
+        """Record the client's answers. Nothing is recorded, and the reason is returned,
+        unless there is exactly one answer for each waiting call."""
+        waiting = self.waiting(session)
+        if set(decisions) != waiting:
+            missing, unknown = sorted(waiting - set(decisions)), sorted(set(decisions) - waiting)
+            parts = []
+            if unknown:
+                parts.append(f"no pending approval for {unknown}")
+            if missing:
+                parts.append(f"no decision for {missing}")
+            return "; ".join(parts) or "nothing is waiting for approval"
         for call_id, approved in decisions.items():
-            entry = self.pending.get((session, call_id))
-            if entry is None:
-                unknown.append(call_id)
-            elif approved:
-                entry.approved = True
+            if approved:
+                self.pending[(session, call_id)].approved = True
             else:
                 del self.pending[(session, call_id)]
-        return unknown
+        return None
 
     def consume(self, session: str, call_id: str, tool: str, args: Any) -> bool:
         """True once for an approved call with exactly these arguments."""
@@ -101,9 +149,13 @@ class SessionState:
         del self.pending[(session, call_id)]
         return True
 
-    def end(self, session: str) -> None:
-        self.sessions.discard(session)
+    def drop(self, session: str) -> None:
+        """Forget the session's approvals, for example after its turn failed."""
         self.pending = {k: v for k, v in self.pending.items() if k[0] != session}
+
+    def end(self, session: str) -> None:
+        self.sessions.pop(session, None)
+        self.drop(session)
 
 
 def _mcp_client(name: str, server: McpServer, token: str | None):
@@ -165,7 +217,12 @@ class GatewayTools:
                     fnmatch.fnmatchcase(tool.name, p) for p in server.tools
                 ):
                     continue
-                exposed = f"{name}_{tool.name}"[:64]
+                # Model providers accept only these characters, and at most 64 of them.
+                exposed = f"{name}_{_UNSAFE.sub('_', tool.name)}"
+                if len(exposed) > 64 or exposed in self.defs:
+                    why = "is longer than 64 characters" if len(exposed) > 64 else "is taken"
+                    self.errors[f"{name}/{tool.name}"] = f"skipped: the name {exposed} {why}"
+                    continue
                 self._mcp_tools[exposed] = (name, tool.name)
                 self.defs[exposed] = ToolDef(
                     exposed,

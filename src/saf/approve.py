@@ -4,9 +4,28 @@ from __future__ import annotations
 
 import json
 import sys
+import unicodedata
 from typing import Any
 
-MAX_SHOWN = 4000
+
+def _visible(text: str) -> str:
+    """Escape characters that could hide or rewrite what the person reads: control
+    characters (terminal escapes, carriage returns) and invisible format characters
+    (bidi overrides, zero-width spaces). Newlines stay."""
+    out = []
+    for ch in text:
+        if ch != "\n" and unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp"):
+            out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def show(call: dict[str, Any]) -> str:
+    """The whole call, as the person must see it. Nothing is cut: a person approves
+    only what they were shown."""
+    args = json.dumps(call.get("args"), indent=2, ensure_ascii=False)
+    return f"\nThe agent wants to call {_visible(str(call.get('tool')))} with:\n{_visible(args)}"
 
 
 def ask(pending: list[dict[str, Any]]) -> dict[str, bool]:
@@ -14,10 +33,7 @@ def ask(pending: list[dict[str, Any]]) -> dict[str, bool]:
     interactive = sys.stdin.isatty()
     decisions: dict[str, bool] = {}
     for call in pending:
-        args = json.dumps(call.get("args"), indent=2, ensure_ascii=False)
-        if len(args) > MAX_SHOWN:
-            args = args[:MAX_SHOWN] + f"\n... ({len(args) - MAX_SHOWN} more characters)"
-        print(f"\nThe agent wants to call {call['tool']} with:\n{args}", file=sys.stderr)
+        print(show(call), file=sys.stderr)
         if not interactive:
             print("No terminal to ask on, so it was declined.", file=sys.stderr)
             decisions[call["id"]] = False

@@ -137,7 +137,9 @@ def create_app(
             "ok": True,
             "providers": sorted(upstreams.keys() & keys.keys()),
             "tools": len(tools.defs),
-            "mcp_errors": tools.errors,
+            # Names only: the errors themselves (which can hold server URLs) are in
+            # the audit log, which the agent can't read.
+            "mcp_errors": sorted(tools.errors),
         }
 
     @app.get("/tools")

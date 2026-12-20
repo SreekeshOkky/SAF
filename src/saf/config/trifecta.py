@@ -53,6 +53,19 @@ def _capability_names(config: SAFConfig) -> list[str]:
     return names
 
 
+def _all_approved(config: SAFConfig, server: str, tools: list[str] | None) -> bool:
+    """True only if every tool the server can expose needs approval. Tool names are
+    known only when the server is running, so a pattern must cover all of
+    ``<server>_...`` (like ``*`` or ``<server>_*``), unless ``tools`` names each one."""
+    if tools and not any(c in t for t in tools for c in "*?["):
+        return all(config.needs_approval(f"{server}_{t}") for t in tools)
+    prefix = f"{server}_"
+    return any(
+        p.endswith("*") and not any(c in p[:-1] for c in "*?[") and prefix.startswith(p[:-1])
+        for p in config.approval_patterns
+    )
+
+
 def check(config: SAFConfig) -> Trifecta:
     t = Trifecta()
     if config.sandbox is not None and config.sandbox.mounts and config.run_python_enabled:
@@ -77,7 +90,7 @@ def check(config: SAFConfig) -> Trifecta:
             t.private_data.append(f"MCP {name}")
         if server.trust.untrusted_content:
             t.untrusted_content.append(f"MCP {name}")
-        if server.trust.can_send and not config.needs_approval(f"{name}_*"):
+        if server.trust.can_send and not _all_approved(config, name, server.tools):
             t.outbound.append(f"MCP {name} without approval")
 
     web = [c for c in _capability_names(config) if c in WEB_CAPABILITIES]

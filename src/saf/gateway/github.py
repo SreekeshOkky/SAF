@@ -21,6 +21,7 @@ from ..config.models import GitHubTool
 
 MAX_TEXT = 20_000  # characters kept from any one body or file
 MAX_RESULT = 64_000  # characters in a whole tool result
+_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _QUALIFIER = re.compile(r"(^|[\s(])-?(repo|org|user|owner)\s*:", re.IGNORECASE)
 
 _REPO = {"type": "string", "description": "Repository as owner/name."}
@@ -170,6 +171,45 @@ def _issue(i: dict[str, Any], body: bool = False) -> dict[str, Any]:
     return out
 
 
+INF = float("inf")
+_TYPES = {"string": str, "integer": int, "array": list}
+
+
+def check_args(op: Operation, args: dict[str, Any]) -> dict[str, Any]:
+    """Check arguments against the operation's schema; return them with defaults.
+
+    The agent is not trusted to have validated them, and a wrong type must be a
+    refusal the model can correct, not a crash."""
+    props = op.parameters["properties"]
+    for key in args:
+        if key not in props:
+            raise ToolError(f"{op.name} has no argument {key!r}")
+    for key in op.parameters["required"]:
+        if args.get(key) is None:
+            raise ToolError(f"{op.name} needs the argument {key!r}")
+    out = {}
+    for key, spec in props.items():
+        value = args.get(key, spec.get("default"))
+        if value is None:
+            continue
+        kind = _TYPES[spec["type"]]
+        if not isinstance(value, kind) or isinstance(value, bool):
+            raise ToolError(f"{key} must be of type {spec['type']}")
+        if "enum" in spec and value not in spec["enum"]:
+            raise ToolError(f"{key} must be one of {spec['enum']}")
+        low, high = spec.get("minimum", -INF), spec.get("maximum", INF)
+        if kind is int and not low <= value <= high:
+            raise ToolError(f"{key} must be from {low} to {high}")
+        low, high = spec.get("minLength", 0), spec.get("maxLength", INF)
+        if kind is str and not low <= len(value) <= high:
+            raise ToolError(f"{key} must be {low} to {high} characters long")
+        many = spec.get("maxItems", INF)
+        if kind is list and (len(value) > many or not all(isinstance(x, str) for x in value)):
+            raise ToolError(f"{key} must be a list of at most {many} strings")
+        out[key] = value
+    return out
+
+
 class GitHubBroker:
     def __init__(
         self, config: GitHubTool, token: str, transport: httpx.AsyncBaseTransport | None = None
@@ -194,6 +234,9 @@ class GitHubBroker:
     def _repo(self, repo: Any) -> str:
         if not isinstance(repo, str) or repo.count("/") != 1:
             raise ToolError("repo must be owner/name")
+        # "." and ".." would be collapsed in the URL path and reach another repository.
+        if not all(_NAME.fullmatch(p) and p not in (".", "..") for p in repo.split("/")):
+            raise ToolError("repo must be owner/name, with letters, digits, '-', '_' or '.'")
         lowered = repo.lower()
         if not any(fnmatch.fnmatchcase(lowered, pattern) for pattern in self.config.repos):
             raise ToolError(f"repository {repo} is not in tools.github.repos")
@@ -217,6 +260,7 @@ class GitHubBroker:
         ops = {op.name: op for op in self.operations()}
         if name not in ops:
             raise ToolError(f"{name} is not allowed by tools.github.allow")
+        args = check_args(ops[name], args)
         repo = self._repo(args.get("repo"))
         limit = int(args.get("limit") or 20)
         if name == "github_list_issues":
