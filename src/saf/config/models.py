@@ -372,6 +372,42 @@ class ComposeConfig(_Strict):
     """Extra ``host:ip`` entries for the gateway, for example a self-hosted model server."""
 
 
+class BusConfig(_Strict):
+    """Redis for the ``cluster`` profile: the job queue and the gateways' shared state.
+
+    Leave it out with ``saf up``: it runs a Redis container with generated ACL
+    users. Set it for clusters you deploy yourself (such as on Kubernetes), with
+    a URL per role and Redis ACL users so the executors' user can reach only the
+    job keys (see docs/cluster.md).
+    """
+
+    url: SecretRef | None = None
+    """``redis://user:password@host:6379/0`` for the gateways."""
+    executor_url: SecretRef | None = None
+    """For the executors. Defaults to ``url``."""
+    prefix: str = "saf"
+
+    @model_validator(mode="after")
+    def _pair(self) -> BusConfig:
+        if self.executor_url is not None and self.url is None:
+            raise ValueError("bus.executor_url needs bus.url too")
+        return self
+
+
+class ClusterConfig(_Strict):
+    """Replica counts for ``saf up`` in the ``cluster`` profile."""
+
+    gateways: int = Field(default=2, ge=1, le=16)
+    """Gateway node n (from 1) publishes the client API on ``gateway.port + n - 1``."""
+    agents: int = Field(default=2, ge=1, le=64)
+    executors: int = Field(default=2, ge=1, le=64)
+    node_token: SecretRef | None = None
+    """Shared by gateways and agents to authenticate each other. ``saf up`` makes one."""
+    job_grace: float = 30.0
+    """A job an executor took but didn't finish within its time limit plus this is
+    handed to another executor."""
+
+
 class SAFConfig(_Strict):
     name: str = "saf-agent"
     profile: Literal["local", "compose", "cluster"] = "local"
@@ -385,6 +421,8 @@ class SAFConfig(_Strict):
     runtime_dir: str = "./var/run"
     """Where the gateway and executor put their Unix sockets."""
     compose: ComposeConfig = Field(default_factory=ComposeConfig)
+    bus: BusConfig = Field(default_factory=BusConfig)
+    cluster: ClusterConfig = Field(default_factory=ClusterConfig)
 
     # Set by the loader; not part of the file.
     base_dir: Path = Field(default=Path("."), exclude=True)
@@ -416,10 +454,6 @@ class SAFConfig(_Strict):
     @field_validator("profile")
     @classmethod
     def _profile_ready(cls, v: str) -> str:
-        if v == "cluster":
-            raise ValueError(
-                "the cluster profile arrives in Phase 3; use `local` or `compose` for now"
-            )
         return v
 
     @field_validator("agent")
@@ -437,6 +471,11 @@ class SAFConfig(_Strict):
         if self.run_python_enabled and self.sandbox is None:
             self.sandbox = SandboxConfig()
         return self
+
+    @property
+    def is_stack(self) -> bool:
+        """True for the profiles ``saf up`` runs as containers."""
+        return self.profile in ("compose", "cluster")
 
     @property
     def approval_patterns(self) -> list[str]:

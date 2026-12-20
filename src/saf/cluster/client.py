@@ -1,0 +1,175 @@
+"""The client API on a cluster gateway node.
+
+Same routes as the ``compose`` client API. Sessions, their message history,
+pending approvals and budgets live in Redis, and each turn goes to any agent
+node with the history attached, so any gateway node can serve any session and
+agent nodes keep nothing between requests.
+"""
+
+from __future__ import annotations
+
+import hmac
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from redis.exceptions import LockError
+
+from ..agent.link import NODE_TOKEN_HEADER
+from ..audit import AuditLog
+from ..gateway.client import _bad_session
+from .store import RedisBudget, RedisState
+
+TURN_TIMEOUT = 900.0
+
+
+def create_cluster_client_app(
+    state: RedisState,
+    budget: RedisBudget,
+    audit: AuditLog,
+    agent_url: str,
+    node_token: str,
+    token: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    agents = httpx.AsyncClient(
+        transport=transport,
+        base_url=agent_url,
+        headers={NODE_TOKEN_HEADER: node_token},
+        timeout=httpx.Timeout(TURN_TIMEOUT, connect=5.0),
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        await agents.aclose()
+
+    app = FastAPI(title="SAF", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def check_token(request: Request, call_next):
+        if token is not None and request.url.path != "/health":
+            sent = request.headers.get("authorization", "")
+            if not hmac.compare_digest(sent.encode(), f"Bearer {token}".encode()):
+                audit.write("client.denied", path=request.url.path, reason="bad or missing token")
+                return JSONResponse({"error": "missing or wrong bearer token"}, 401)
+        return await call_next(request)
+
+    async def turn(sid: str, body: dict[str, Any]) -> JSONResponse | dict[str, Any]:
+        """Run one step of a session's turn on some agent node, under the session lock."""
+        if not await state.known(sid):
+            return JSONResponse({"error": "unknown session"}, 404)
+        started = time.monotonic()
+        try:
+            async with state.lock(sid, TURN_TIMEOUT):
+                history, pending = await state.load(sid)
+                if "prompt" in body and pending:
+                    return JSONResponse({"error": "answer the pending approvals first"}, 409)
+                if "decisions" in body:
+                    refused = await state.decide(sid, body["decisions"])
+                    if refused:
+                        return JSONResponse({"error": refused}, 409)
+                payload = {
+                    **body,
+                    "session_id": sid,
+                    "history": history.decode(),
+                    "pending": pending,
+                }
+                try:
+                    r = await agents.post("/turn", json=payload)
+                except httpx.HTTPError as e:
+                    await state.drop(sid)
+                    audit.write("client.error", session=sid, error=type(e).__name__)
+                    return JSONResponse({"error": "no agent node is reachable"}, 502)
+                data = (
+                    r.json()
+                    if r.headers.get("content-type", "").startswith("application/json")
+                    else {"error": r.text[:500]}
+                )
+                if r.status_code != 200:
+                    await state.drop(sid)
+                    audit.write("client.request", session=sid, status=r.status_code)
+                    return JSONResponse(data, r.status_code)
+                reply, new_pending = data["reply"], data.get("pending") or []
+                await state.save(sid, data["history"].encode(), new_pending)
+                if reply.get("status") == "needs_approval":
+                    await state.expect(sid, new_pending)
+                else:
+                    await state.drop(sid)
+        except LockError:
+            return JSONResponse({"error": "this session is busy with another turn"}, 409)
+        audit.write(
+            "client.request",
+            session=sid,
+            status=200,
+            step=reply.get("status"),
+            ms=round((time.monotonic() - started) * 1000),
+        )
+        return reply
+
+    @app.get("/health")
+    async def health():
+        try:
+            await state.r.ping()
+            r = await agents.get("/health", timeout=5)
+            ok = r.status_code == 200
+        except Exception:  # noqa: BLE001 - health is a yes or no
+            ok = False
+        return JSONResponse({"ok": ok}, 200 if ok else 503)
+
+    @app.post("/v1/sessions")
+    async def new_session():
+        sid = uuid.uuid4().hex[:16]
+        await state.add(sid)
+        await state.save(sid, b"[]", [])
+        audit.write("client.session", session=sid)
+        return {"session_id": sid}
+
+    @app.post("/v1/sessions/{sid}/messages")
+    async def message(sid: str, request: Request):
+        if bad := _bad_session(sid):
+            return bad
+        try:
+            prompt = (await request.json())["prompt"]
+            assert isinstance(prompt, str) and 0 < len(prompt) <= 200_000
+        except (ValueError, KeyError, TypeError, AssertionError):
+            return JSONResponse({"error": 'body must be {"prompt": "..."}'}, 400)
+        return await turn(sid, {"prompt": prompt})
+
+    @app.post("/v1/sessions/{sid}/approvals")
+    async def approve(sid: str, request: Request):
+        if bad := _bad_session(sid):
+            return bad
+        try:
+            decisions = (await request.json())["decisions"]
+            assert isinstance(decisions, dict) and decisions
+            decisions = {str(k): bool(v) for k, v in decisions.items()}
+        except (ValueError, KeyError, TypeError, AssertionError):
+            return JSONResponse({"error": 'body must be {"decisions": {"<call id>": true}}'}, 400)
+        audit.write(
+            "approval.decided",
+            session=sid,
+            approved=sorted(k for k, v in decisions.items() if v),
+            denied=sorted(k for k, v in decisions.items() if not v),
+        )
+        return await turn(sid, {"decisions": decisions})
+
+    @app.delete("/v1/sessions/{sid}")
+    async def end_session(sid: str):
+        if bad := _bad_session(sid):
+            return bad
+        await state.end(sid)
+        return {"ok": True}
+
+    @app.get("/v1/sessions/{sid}/usage")
+    async def usage(sid: str):
+        if bad := _bad_session(sid):
+            return bad
+        return await budget.snapshot(sid)
+
+    return app

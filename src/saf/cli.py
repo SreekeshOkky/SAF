@@ -149,7 +149,7 @@ def run(
     config: Path = typer.Option(Path(DEFAULT_CONFIG), "--config", "-c"),
 ):
     """Send one prompt and print the answer."""
-    if _profile(config) == "compose":
+    if _profile(config) in ("compose", "cluster"):
         from .remote import run_once
 
         raise typer.Exit(run_once(_load(config), prompt))
@@ -159,7 +159,7 @@ def run(
 @app.command()
 def chat(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
     """Chat with the agent in the terminal."""
-    if _profile(path) == "compose":
+    if _profile(path) in ("compose", "cluster"):
         from .remote import chat as remote_chat
 
         raise typer.Exit(remote_chat(_load(path)))
@@ -172,9 +172,11 @@ def _profile(path: Path) -> str:
 
 def _compose_config(path: Path):
     config = _load(path)
-    if config.profile != "compose":
+    if not config.is_stack:
         typer.secho(
-            f"{path} uses the {config.profile} profile; set `profile: compose`", fg="red", err=True
+            f"{path} uses the {config.profile} profile; set `profile: compose` or `cluster`",
+            fg="red",
+            err=True,
         )
         raise typer.Exit(2)
     return config
@@ -204,7 +206,11 @@ def up(
     if missing:
         typer.secho(f"error: credentials not available: {', '.join(missing)}", fg="red", err=True)
         raise typer.Exit(1)
-    rendered = render(config, yaml.safe_load(path.read_text()))
+    try:
+        rendered = render(config, yaml.safe_load(path.read_text()))
+    except ValueError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2) from e
     typer.echo(f"wrote {rendered.compose_file}")
     try:
         compose_up(rendered, config, build=build)
@@ -212,7 +218,11 @@ def up(
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(1) from e
     host = "127.0.0.1" if config.gateway.bind in ("0.0.0.0", "::") else config.gateway.bind
-    typer.secho(f"SAF is up at http://{host}:{config.gateway.port}", fg="green")
+    ports = [config.gateway.port]
+    if config.profile == "cluster":
+        ports = [config.gateway.port + n for n in range(config.cluster.gateways)]
+    urls = ", ".join(f"http://{host}:{p}" for p in ports)
+    typer.secho(f"SAF is up at {urls}", fg="green")
     typer.echo(f"Next: saf chat {path}   Stop: saf down {path}")
 
 
@@ -363,15 +373,70 @@ def agent_server_cmd(
     _serve(create_app(config, gateway_socket, executor_socket, egress_socket), socket)
 
 
+@app.command("cluster-gateway", hidden=True)
+def cluster_gateway_cmd(path: Path, agent_url: str = typer.Option(...)):
+    from .cluster.serve import serve_gateway_node
+
+    config = _load(path, check_mounts=False)
+    asyncio.run(serve_gateway_node(config, agent_url))
+
+
+@app.command("cluster-agent", hidden=True)
+def cluster_agent_cmd(
+    path: Path,
+    gateway_url: str = typer.Option(...),
+    egress_url: str | None = typer.Option(None),
+):
+    from .cluster.serve import serve_agent_node
+
+    config = _load(path, check_credentials=False, check_mounts=False)
+    serve_agent_node(config, gateway_url, egress_url)
+
+
+@app.command("executor-worker", hidden=True)
+def executor_worker_cmd(
+    path: Path,
+    docker_socket: str = typer.Option(...),
+    jobs_dir: str = typer.Option(...),
+    concurrency: int = typer.Option(2),
+):
+    from .cluster.serve import serve_executor_worker
+
+    config = _load(path, check_credentials=False)
+    asyncio.run(serve_executor_worker(config, docker_socket, jobs_dir, concurrency))
+
+
 @app.command("probe", hidden=True)
-def probe_cmd(socket: str = typer.Option(...), path: str = typer.Option("/health")):
-    """Health check: exit 0 if GET <path> on the Unix socket answers 200."""
+def probe_cmd(
+    socket: str | None = typer.Option(None),
+    path: str = typer.Option("/health"),
+    url: str | None = typer.Option(None, help="Probe a TCP URL instead of a socket."),
+):
+    """Health check: exit 0 if GET <path> on the Unix socket (or GET <url>) answers 200."""
     import httpx
 
+    if (socket is None) == (url is None):
+        raise typer.BadParameter("give --socket or --url")
     try:
-        with httpx.Client(transport=httpx.HTTPTransport(uds=socket), timeout=3) as c:
-            ok = c.get(f"http://saf{path}").status_code == 200
+        if url is not None:
+            with httpx.Client(timeout=3, trust_env=False) as c:
+                ok = c.get(url).status_code == 200
+        else:
+            with httpx.Client(transport=httpx.HTTPTransport(uds=socket), timeout=3) as c:
+                ok = c.get(f"http://saf{path}").status_code == 200
     except httpx.HTTPError:
+        ok = False
+    raise typer.Exit(0 if ok else 1)
+
+
+@app.command("probe-file", hidden=True)
+def probe_file_cmd(file: Path, max_age: float = typer.Option(30.0)):
+    """Health check: exit 0 if ``file`` was touched in the last ``max_age`` seconds."""
+    import time
+
+    try:
+        ok = time.time() - file.stat().st_mtime <= max_age
+    except OSError:
         ok = False
     raise typer.Exit(0 if ok else 1)
 

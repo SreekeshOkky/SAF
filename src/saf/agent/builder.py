@@ -11,9 +11,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-import httpx
 import httpx2
-from pydantic_ai import Agent, DeferredToolRequests, StructuredDict, Tool
+from pydantic_ai import Agent, DeferredToolRequests, RunContext, StructuredDict, Tool
 from pydantic_ai.models import Model, infer_model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.profiles.grok import grok_model_profile
@@ -25,9 +24,11 @@ from ..providers import (
     OPENAI_COMPATIBLE_ONLY,
     PLACEHOLDER_KEY,
     SESSION_HEADER,
+    TOOL_CALL_HEADER,
     canonical_provider,
 )
 from .gateway_tools import GatewayToolset
+from .link import Link, as_link
 
 GATEWAY_HOST = "http://saf-gateway"
 EXECUTOR_HOST = "http://saf-executor"
@@ -42,21 +43,24 @@ async def _tag_session(request: httpx2.Request) -> None:
     request.headers[SESSION_HEADER] = CURRENT_SESSION.get()
 
 
-def gateway_http_client(socket: Path, timeout: float = 600.0) -> httpx2.AsyncClient:
+def gateway_http_client(gateway: Path | Link, timeout: float = 600.0) -> httpx2.AsyncClient:
+    link = as_link(gateway)
+    assert link is not None
     return httpx2.AsyncClient(
-        transport=httpx2.AsyncHTTPTransport(uds=str(socket)),
+        transport=link.httpx2_transport(),
+        headers=link.headers,
         timeout=httpx2.Timeout(timeout, connect=10.0),
         event_hooks={"request": [_tag_session]},
     )
 
 
-def gateway_provider_factory(http_client: httpx2.AsyncClient):
+def gateway_provider_factory(http_client: httpx2.AsyncClient, base: str = GATEWAY_HOST):
     """Return a Pydantic AI provider factory that points every provider at the gateway."""
 
     def factory(name: str) -> Provider[Any]:
         cls = infer_provider_class(name)
         return cls(  # type: ignore[call-arg]
-            base_url=f"{GATEWAY_HOST}/llm/{canonical_provider(name)}",
+            base_url=f"{base}/llm/{canonical_provider(name)}",
             api_key=PLACEHOLDER_KEY,
             http_client=http_client,
         )
@@ -75,8 +79,10 @@ def _uses_openai_compatible_api(provider: str) -> bool:
     return False  # an ImportError (missing extra) propagates with its install hint
 
 
-def build_model(config: SAFConfig, gateway_socket: Path) -> Model:
-    client = gateway_http_client(gateway_socket, timeout=config.gateway.timeout)
+def build_model(config: SAFConfig, gateway: Path | Link) -> Model:
+    link = as_link(gateway)
+    assert link is not None
+    client = gateway_http_client(link, timeout=config.gateway.timeout)
     provider_name, model_name = config.model_name.split(":", 1)
     provider = canonical_provider(provider_name)
     if _uses_openai_compatible_api(provider):
@@ -84,13 +90,15 @@ def build_model(config: SAFConfig, gateway_socket: Path) -> Model:
         return OpenAIChatModel(
             model_name,
             provider=OpenAIProvider(
-                base_url=f"{GATEWAY_HOST}/llm/{provider}",
+                base_url=f"{link.url}/llm/{provider}",
                 api_key=PLACEHOLDER_KEY,
                 http_client=client,
             ),
             profile=profile,
         )
-    return infer_model(config.model_name, provider_factory=gateway_provider_factory(client))
+    return infer_model(
+        config.model_name, provider_factory=gateway_provider_factory(client, link.url)
+    )
 
 
 def format_result(result: dict[str, Any]) -> str:
@@ -105,7 +113,11 @@ def format_result(result: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def run_python_tool(config: SAFConfig, executor_socket: Path) -> Tool[Any]:
+def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
+    """``executor`` is the executor's socket, or in the cluster profile the gateway,
+    which checks the call and queues it for the executor pool."""
+    link = as_link(executor, EXECUTOR_HOST)
+    assert link is not None
     sandbox = config.sandbox
     assert sandbox is not None and config.tools.run_python is not None
     lim = sandbox.limits
@@ -121,13 +133,11 @@ def run_python_tool(config: SAFConfig, executor_socket: Path) -> Tool[Any]:
     if config.tools.run_python.description:
         lines.append(config.tools.run_python.description)
 
-    async def run_python(code: str) -> str:
-        async with httpx.AsyncClient(
-            transport=httpx.AsyncHTTPTransport(uds=str(executor_socket)),
-            timeout=lim.timeout + 60,
-        ) as client:
+    async def run_python(ctx: RunContext[Any], code: str) -> str:
+        headers = {SESSION_HEADER: CURRENT_SESSION.get(), TOOL_CALL_HEADER: ctx.tool_call_id or ""}
+        async with link.client(timeout=lim.timeout + 90) as client:
             response = await client.post(
-                f"{EXECUTOR_HOST}/jobs", json={"code": code, "session_id": CURRENT_SESSION.get()}
+                "/jobs", json={"code": code, "session_id": CURRENT_SESSION.get()}, headers=headers
             )
         if response.status_code != 200:
             return f"the sandbox could not run this code: {response.text}"
@@ -150,8 +160,8 @@ def can_pause(config: SAFConfig) -> bool:
 
 def build_agent(
     config: SAFConfig,
-    gateway_socket: Path,
-    executor_socket: Path | None = None,
+    gateway_socket: Path | Link,
+    executor_socket: Path | Link | None = None,
     model: Model | None = None,
 ) -> Agent[Any, Any]:
     """Build the agent. ``model`` overrides the gateway-wired model (used in tests)."""
@@ -163,7 +173,7 @@ def build_agent(
         tools.append(run_python_tool(config, executor_socket))
     toolsets = []
     if config.has_gateway_tools:
-        toolsets.append(GatewayToolset(gateway_socket, CURRENT_SESSION))
+        toolsets.append(GatewayToolset(as_link(gateway_socket), CURRENT_SESSION))
     extra: dict[str, Any] = {}
     if can_pause(config):
         schema = spec.get("output_schema")

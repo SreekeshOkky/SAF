@@ -9,7 +9,6 @@ output until a person answers.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -20,15 +19,15 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
 
 from ..providers import SESSION_HEADER, TOOL_CALL_HEADER
+from .link import Link
 
-GATEWAY_HOST = "http://saf-gateway"
 _ANY = SchemaValidator(schema=core_schema.dict_schema())
 
 
 class GatewayToolset(AbstractToolset[Any]):
-    def __init__(self, socket: Path, session: Any, timeout: float = 120.0):
+    def __init__(self, link: Link, session: Any, timeout: float = 120.0):
         """``session`` is a ``ContextVar`` holding the current session id."""
-        self.socket = socket
+        self.link = link
         self.session = session
         self.timeout = timeout
         self._defs: list[dict[str, Any]] | None = None
@@ -38,11 +37,7 @@ class GatewayToolset(AbstractToolset[Any]):
         return "saf-gateway-tools"
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            transport=httpx.AsyncHTTPTransport(uds=str(self.socket)),
-            base_url=GATEWAY_HOST,
-            timeout=httpx.Timeout(self.timeout, connect=10.0),
-        )
+        return self.link.client(self.timeout)
 
     async def _load(self) -> list[dict[str, Any]]:
         if self._defs is None:

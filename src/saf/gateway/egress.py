@@ -16,6 +16,8 @@ that host accepts, so allow only what the agent needs.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hmac
 import ipaddress
 import socket
 import time
@@ -61,9 +63,12 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, coun
 
 
 class EgressProxy:
-    def __init__(self, config: EgressConfig, audit: AuditLog):
+    def __init__(self, config: EgressConfig, audit: AuditLog, token: str | None = None):
+        """With ``token`` (cluster profile, TCP), clients must send
+        ``Proxy-Authorization: Basic base64("saf:<token>")``."""
         self.config = config
         self.audit = audit
+        self.token = token
 
     async def _resolve(self, host: str, port: int) -> tuple[str | None, str]:
         """An address to connect to, or ``None`` and why the host must not be reached."""
@@ -98,6 +103,16 @@ class EgressProxy:
             await writer.drain()
             writer.close()
 
+        if self.token is not None:
+            wanted = "Basic " + base64.b64encode(f"saf:{self.token}".encode()).decode()
+            sent = ""
+            for header in head.split(b"\r\n")[1:]:
+                name, _, value = header.decode("latin-1").partition(":")
+                if name.strip().lower() == "proxy-authorization":
+                    sent = value.strip()
+            if not hmac.compare_digest(sent.encode(), wanted.encode()):
+                await refuse("407 Proxy Authentication Required", "missing or wrong node token")
+                return
         if len(parts) != 3 or parts[0] != "CONNECT":
             await refuse("405 Method Not Allowed", "only CONNECT (HTTPS) is allowed")
             return
@@ -143,6 +158,9 @@ class EgressProxy:
 
     async def serve(self, socket_path: str | Path) -> asyncio.AbstractServer:
         return await asyncio.start_unix_server(self.handle, path=str(socket_path), limit=_MAX_HEAD)
+
+    async def serve_tcp(self, host: str, port: int) -> asyncio.AbstractServer:
+        return await asyncio.start_server(self.handle, host, port, limit=_MAX_HEAD)
 
 
 async def relay_tcp_to_unix(
