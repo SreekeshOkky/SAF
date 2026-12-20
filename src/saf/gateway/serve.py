@@ -17,6 +17,7 @@ from ..config.models import SAFConfig
 from .app import create_app
 from .client import create_client_app
 from .egress import EgressProxy
+from .tools import SessionState
 
 
 async def serve_gateway(
@@ -31,10 +32,13 @@ async def serve_gateway(
     for sock in (llm_socket, egress_socket):
         if sock.exists():
             sock.unlink()
-    llm_app = create_app(config)
+    # The client API creates sessions and records approvals; the model and tool
+    # endpoints accept only those sessions and run approved tools only as approved.
+    state = SessionState(enforce=True, approval_timeout=config.approvals.timeout)
+    llm_app = create_app(config, state=state)
     audit = llm_app.state.audit
     token = config.gateway.client_token.resolve() if config.gateway.client_token else None
-    client_app = create_client_app(agent_socket, audit, llm_app.state.budget, token)
+    client_app = create_client_app(agent_socket, audit, llm_app.state.budget, token, state=state)
     egress = await EgressProxy(config.gateway.egress, audit).serve(egress_socket)
     audit.write(
         "gateway.listen",

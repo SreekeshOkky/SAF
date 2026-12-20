@@ -18,6 +18,7 @@ AUTH_HEADERS = ("authorization", "x-api-key", "api-key", "x-goog-api-key")
 # Sent by the agent with every model call so the gateway can account usage per
 # session. The gateway never forwards it upstream.
 SESSION_HEADER = "x-saf-session"
+TOOL_CALL_HEADER = "x-saf-tool-call"
 
 # Sent by the agent instead of a real key. It is not a secret.
 PLACEHOLDER_KEY = "saf-gateway-injects-the-real-key"

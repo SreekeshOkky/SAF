@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 import httpx2
-from pydantic_ai import Agent, Tool
+from pydantic_ai import Agent, DeferredToolRequests, StructuredDict, Tool
 from pydantic_ai.models import Model, infer_model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.profiles.grok import grok_model_profile
@@ -27,6 +27,7 @@ from ..providers import (
     SESSION_HEADER,
     canonical_provider,
 )
+from .gateway_tools import GatewayToolset
 
 GATEWAY_HOST = "http://saf-gateway"
 EXECUTOR_HOST = "http://saf-executor"
@@ -132,7 +133,19 @@ def run_python_tool(config: SAFConfig, executor_socket: Path) -> Tool[Any]:
             return f"the sandbox could not run this code: {response.text}"
         return format_result(response.json())
 
-    return Tool(run_python, name="run_python", description="\n".join(lines))
+    return Tool(
+        run_python,
+        name="run_python",
+        description="\n".join(lines),
+        requires_approval=config.needs_approval("run_python"),
+    )
+
+
+def can_pause(config: SAFConfig) -> bool:
+    """True when some tool may need approval, so a run can end waiting for a person."""
+    return (config.run_python_enabled and config.needs_approval("run_python")) or (
+        config.has_gateway_tools
+    )
 
 
 def build_agent(
@@ -148,8 +161,18 @@ def build_agent(
         if executor_socket is None:
             raise ValueError("run_python is enabled but no executor socket was given")
         tools.append(run_python_tool(config, executor_socket))
+    toolsets = []
+    if config.has_gateway_tools:
+        toolsets.append(GatewayToolset(gateway_socket, CURRENT_SESSION))
+    extra: dict[str, Any] = {}
+    if can_pause(config):
+        schema = spec.get("output_schema")
+        base = StructuredDict(schema) if schema is not None else str
+        extra["output_type"] = [base, DeferredToolRequests]
     return Agent.from_spec(
         spec,
         model=model or build_model(config, gateway_socket),
         tools=tools,
+        toolsets=toolsets,
+        **extra,
     )

@@ -61,6 +61,43 @@ tools:
 
 `run_python` is on whenever `sandbox` is set, unless you turn it off with `run_python: false` (or `{enabled: false}`); then no executor starts. It always runs in the sandbox.
 
+### `tools.github`
+
+A brokered GitHub tool. The gateway holds the token and makes every call.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `repos` | required | `owner/name` or `owner/*`, matched case-insensitively. Calls to any other repository are refused. |
+| `allow` | `[issues.read, pulls.read, contents.read]` | Scopes: `issues.read` (list, read, search issues), `pulls.read` (list and read pull requests with patches), `contents.read` (read a text file), `issues.write` (comment, open issues). |
+| `credential` | `github` | The `credentials` entry with the token. Use a fine-grained token limited to the same repositories. |
+| `api_url` | `https://api.github.com` | GitHub Enterprise Server: `https://HOST/api/v3`. |
+
+## `mcp`
+
+MCP servers the gateway connects to, keyed by a short name (lowercase letters, digits, `_`). The agent sees each tool as `<name>_<tool>`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `url` | | Streamable HTTP endpoint (a URL ending in `/sse` uses SSE). |
+| `command` | | A stdio server, as a list. `local` profile only. It gets only `PATH` and `env`, not your environment. |
+| `env` | `{}` | Environment for a stdio server. No secrets; use `credential`. |
+| `credential` | none | A `credentials` entry, sent as `Authorization: Bearer` (HTTP) or as `credential_env` (stdio). |
+| `credential_env` | `MCP_TOKEN` | Variable name for the credential of a stdio server. |
+| `tools` | all | Only these tools (`fnmatch` patterns on the server's tool names). |
+| `trust` | all `true` | `private_data`, `untrusted_content`, `can_send`: what the tools can do, for the trifecta check. Unknown means yes. |
+| `timeout` | `60s` | Per-request timeout. |
+
+A server that cannot be reached at start is skipped and logged as `mcp.error`; the rest still work.
+
+## `approvals`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ask` | `[github_comment, github_create_issue]` | Tool names or `fnmatch` patterns (`run_python`, `notes_*`) that need a person's yes before they run. Setting it replaces the default. |
+| `timeout` | `1h` | Pending approvals expire after this long. |
+
+In the `compose` profile, approvals for gateway tools (GitHub and MCP) are enforced by the gateway. For `run_python`, and in the `local` profile, the agent process asks; see SECURITY.md.
+
 ## `gateway`
 
 | Key | Default | Meaning |

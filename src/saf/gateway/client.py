@@ -8,6 +8,7 @@ agent never listens on a network.
 from __future__ import annotations
 
 import hmac
+import json
 import re
 import time
 from collections.abc import AsyncIterator
@@ -19,6 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from ..audit import AuditLog
+from .tools import SessionState
 from .usage import Budget
 
 AGENT_HOST = "http://saf-agent"
@@ -35,7 +37,9 @@ def create_client_app(
     budget: Budget,
     token: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    state: SessionState | None = None,
 ) -> FastAPI:
+    state = state or SessionState()
     client = httpx.AsyncClient(
         transport=transport or httpx.AsyncHTTPTransport(uds=str(agent_socket)),
         base_url=AGENT_HOST,
@@ -85,20 +89,68 @@ def create_client_app(
             agent_ok = False
         return JSONResponse({"ok": agent_ok, "agent": agent_ok}, 200 if agent_ok else 503)
 
+    def _record(sid: str, response: Response) -> Response:
+        """Note the approvals the agent asks for, so only those can be approved."""
+        if response.status_code == 200:
+            try:
+                data = json.loads(response.body)
+            except ValueError:
+                return response
+            if isinstance(data, dict) and data.get("status") == "needs_approval":
+                state.expect(sid, [c for c in data.get("approvals") or [] if isinstance(c, dict)])
+        return response
+
     @app.post("/v1/sessions")
     async def new_session():
-        return await forward("POST", "/sessions")
+        response = await forward("POST", "/sessions")
+        if response.status_code == 200:
+            try:
+                sid = json.loads(response.body)["session_id"]
+            except (ValueError, KeyError, TypeError):
+                return JSONResponse({"error": "the agent gave no session id"}, 502)
+            if _bad_session(str(sid)):
+                return JSONResponse({"error": "the agent gave a bad session id"}, 502)
+            state.sessions.add(str(sid))
+        return response
 
     @app.post("/v1/sessions/{sid}/messages")
     async def message(sid: str, request: Request):
         if bad := _bad_session(sid):
             return bad
-        return await forward("POST", f"/sessions/{sid}/messages", await request.body())
+        return _record(
+            sid, await forward("POST", f"/sessions/{sid}/messages", await request.body())
+        )
+
+    @app.post("/v1/sessions/{sid}/approvals")
+    async def approve(sid: str, request: Request):
+        """Body: ``{"decisions": {"<call id>": true | false}}``. The gateway records each
+        decision before the agent sees it; an approved gateway tool then runs once, for
+        exactly the arguments shown."""
+        if bad := _bad_session(sid):
+            return bad
+        try:
+            decisions = (await request.json())["decisions"]
+            assert isinstance(decisions, dict) and decisions
+            decisions = {str(k): bool(v) for k, v in decisions.items()}
+        except (ValueError, KeyError, TypeError, AssertionError):
+            return JSONResponse({"error": 'body must be {"decisions": {"<call id>": true}}'}, 400)
+        unknown = state.decide(sid, decisions)
+        if unknown:
+            return JSONResponse({"error": f"no pending approval for {sorted(unknown)}"}, 409)
+        audit.write(
+            "approval.decided",
+            session=sid,
+            approved=sorted(k for k, v in decisions.items() if v),
+            denied=sorted(k for k, v in decisions.items() if not v),
+        )
+        body = json.dumps({"decisions": decisions}).encode()
+        return _record(sid, await forward("POST", f"/sessions/{sid}/approvals", body))
 
     @app.delete("/v1/sessions/{sid}")
     async def end_session(sid: str):
         if bad := _bad_session(sid):
             return bad
+        state.end(sid)
         return await forward("DELETE", f"/sessions/{sid}")
 
     @app.get("/v1/sessions/{sid}/usage")

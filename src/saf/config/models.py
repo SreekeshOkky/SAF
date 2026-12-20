@@ -158,9 +158,46 @@ class RunPythonTool(_Strict):
     """Extra words added to the tool description the model sees."""
 
 
+GITHUB_SCOPES = ("issues.read", "issues.write", "pulls.read", "contents.read")
+_REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/(\*|[A-Za-z0-9_.-]+)$")
+
+
+class GitHubTool(_Strict):
+    """A brokered GitHub tool. It runs in the gateway with the token; the agent sees only
+    the tool. Scopes and repositories are checked by the gateway on every call."""
+
+    credential: str = "github"
+    """Name of the entry in ``credentials`` that holds the token."""
+    repos: list[str]
+    """``owner/name`` or ``owner/*``. Calls to any other repository are refused."""
+    allow: list[Literal["issues.read", "issues.write", "pulls.read", "contents.read"]] = Field(
+        default_factory=lambda: ["issues.read", "pulls.read", "contents.read"]
+    )
+    api_url: str = "https://api.github.com"
+    """For GitHub Enterprise Server: ``https://HOST/api/v3``."""
+
+    @field_validator("repos")
+    @classmethod
+    def _repos(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("list at least one repository, as owner/name or owner/*")
+        for repo in v:
+            if not _REPO_PATTERN.match(repo):
+                raise ValueError(f"repository {repo!r} must be owner/name or owner/*")
+        return [r.lower() for r in v]
+
+    @field_validator("api_url")
+    @classmethod
+    def _https(cls, v: str) -> str:
+        if not v.startswith("https://"):
+            raise ValueError("api_url must be an https:// URL")
+        return v.rstrip("/")
+
+
 class ToolsConfig(_Strict):
     run_python: RunPythonTool | None = None
     """``None`` means not set: a ``sandbox:`` block then turns it on."""
+    github: GitHubTool | None = None
 
     @field_validator("run_python", mode="before")
     @classmethod
@@ -250,6 +287,72 @@ class GatewayConfig(_Strict):
         return self
 
 
+class McpTrust(_Strict):
+    """What an MCP server's tools can do, for the lethal-trifecta check. Unknown means yes."""
+
+    private_data: bool = True
+    """Its tools return data that should not leave (your files, tickets, databases)."""
+    untrusted_content: bool = True
+    """Its tools return text written by others (web pages, issues, email)."""
+    can_send: bool = True
+    """Its tools can send data out (post, write, fetch a URL the model chooses)."""
+
+
+class McpServer(_Strict):
+    """An MCP server the gateway connects to. The agent sees its tools as
+    ``<server>_<tool>`` and calls them through the gateway; it never connects itself."""
+
+    url: str | None = None
+    """Streamable HTTP or SSE endpoint."""
+    command: list[str] | None = None
+    """A stdio server, started by the gateway. ``local`` profile only."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Environment for a stdio server, which inherits none of yours. No secrets; use
+    ``credential``."""
+    credential: str | None = None
+    """Entry in ``credentials``. Sent as ``Authorization: Bearer`` (HTTP) or as the
+    ``credential_env`` variable (stdio)."""
+    credential_env: str = "MCP_TOKEN"
+    tools: list[str] | None = None
+    """Only these tools (``fnmatch`` patterns). Default: all."""
+    trust: McpTrust = Field(default_factory=McpTrust)
+    timeout: float = 60.0
+
+    @model_validator(mode="after")
+    def _one_transport(self) -> McpServer:
+        if (self.url is None) == (self.command is None):
+            raise ValueError("an MCP server needs exactly one of `url` or `command`")
+        if self.url is not None and not self.url.startswith(("https://", "http://")):
+            raise ValueError("an MCP url must start with https:// or http://")
+        return self
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _duration(cls, v: Any) -> float:
+        return parse_duration(v)
+
+
+class ApprovalsConfig(_Strict):
+    """Tool calls a person must approve before they run.
+
+    ``ask`` holds tool names or ``fnmatch`` patterns, as the model sees them
+    (``run_python``, ``github_comment``, ``docs_*``). When it is not set, SAF asks
+    for every tool that writes: ``github_comment`` and ``github_create_issue``.
+    """
+
+    ask: list[str] | None = None
+    timeout: float = 3600.0
+    """Pending approvals expire after this long."""
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _duration(cls, v: Any) -> float:
+        return parse_duration(v)
+
+
+DEFAULT_ASK = ("github_comment", "github_create_issue")
+
+
 class ComposeConfig(_Strict):
     """Settings for ``saf up`` (the ``compose`` profile)."""
 
@@ -277,6 +380,8 @@ class SAFConfig(_Strict):
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     sandbox: SandboxConfig | None = None
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    mcp: dict[str, McpServer] = Field(default_factory=dict)
+    approvals: ApprovalsConfig = Field(default_factory=ApprovalsConfig)
     runtime_dir: str = "./var/run"
     """Where the gateway and executor put their Unix sockets."""
     compose: ComposeConfig = Field(default_factory=ComposeConfig)
@@ -288,6 +393,16 @@ class SAFConfig(_Strict):
     @classmethod
     def _canonical_credentials(cls, v: Any) -> Any:
         return _canonical_keys(v, "credentials")
+
+    @field_validator("mcp")
+    @classmethod
+    def _mcp_names(cls, v: dict[str, McpServer]) -> dict[str, McpServer]:
+        for name in v:
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", name):
+                raise ValueError(f"MCP server name {name!r} must be lowercase letters, digits, _")
+            if name in ("github", "run"):
+                raise ValueError(f"MCP server name {name!r} is reserved")
+        return v
 
     @field_validator("sandbox", mode="before")
     @classmethod
@@ -322,6 +437,20 @@ class SAFConfig(_Strict):
         if self.run_python_enabled and self.sandbox is None:
             self.sandbox = SandboxConfig()
         return self
+
+    @property
+    def approval_patterns(self) -> list[str]:
+        return list(DEFAULT_ASK if self.approvals.ask is None else self.approvals.ask)
+
+    def needs_approval(self, tool: str) -> bool:
+        import fnmatch
+
+        return any(fnmatch.fnmatchcase(tool, p) for p in self.approval_patterns)
+
+    @property
+    def has_gateway_tools(self) -> bool:
+        """Brokered tools or MCP servers, which the gateway runs for the agent."""
+        return self.tools.github is not None or bool(self.mcp)
 
     @property
     def run_python_enabled(self) -> bool:

@@ -1,0 +1,66 @@
+"""One conversational turn, which may pause for approvals.
+
+A turn ends with the agent's answer, or with tool calls waiting for a person.
+The caller shows those calls, collects yes or no for each, and resumes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai.messages import ModelMessage
+from pydantic_core import to_jsonable_python
+
+
+@dataclass
+class Turn:
+    history: list[ModelMessage] = field(default_factory=list)
+    pending: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _usage(result: Any) -> dict[str, int]:
+    u = result.usage
+    return {
+        "input_tokens": u.input_tokens,
+        "output_tokens": u.output_tokens,
+        "requests": u.requests,
+    }
+
+
+def _finish(turn: Turn, result: Any) -> dict[str, Any]:
+    turn.history = result.all_messages()
+    output = result.output
+    if isinstance(output, DeferredToolRequests):
+        turn.pending = [
+            {"id": call.tool_call_id, "tool": call.tool_name, "args": call.args_as_dict()}
+            for call in output.approvals
+        ]
+        return {"status": "needs_approval", "approvals": turn.pending, "usage": _usage(result)}
+    turn.pending = []
+    return {"status": "done", "output": to_jsonable_python(output), "usage": _usage(result)}
+
+
+async def send(agent: Agent[Any, Any], turn: Turn, prompt: str) -> dict[str, Any]:
+    if turn.pending:
+        raise ValueError("answer the pending approvals first")
+    return _finish(turn, await agent.run(prompt, message_history=turn.history))
+
+
+async def answer(agent: Agent[Any, Any], turn: Turn, decisions: dict[str, bool]) -> dict[str, Any]:
+    """Resume a paused turn. Every pending call needs a decision."""
+    ids = {p["id"] for p in turn.pending}
+    if not ids:
+        raise ValueError("nothing is waiting for approval")
+    if set(decisions) != ids:
+        raise ValueError(f"give a decision for each pending call: {sorted(ids)}")
+    results = DeferredToolResults(
+        approvals={
+            cid: True if ok else ToolDenied("A person declined this call.")
+            for cid, ok in decisions.items()
+        }
+    )
+    return _finish(
+        turn, await agent.run(message_history=turn.history, deferred_tool_results=results)
+    )

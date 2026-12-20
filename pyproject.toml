@@ -15,7 +15,7 @@ classifiers = [
     "Topic :: Security",
 ]
 dependencies = [
-    "pydantic-ai-slim[anthropic,openai,google]>=2.80",
+    "pydantic-ai-slim[anthropic,openai,google,mcp]>=2.80",
     "pydantic>=2.10",
     "fastapi>=0.115",
     "uvicorn>=0.30",
@@ -37,7 +37,7 @@ Homepage = "https://github.com/SreekeshOkky/SAF"
 Design = "https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "fastmcp-slim[server]"]
 
 [build-system]
 requires = ["hatchling"]

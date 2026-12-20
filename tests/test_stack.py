@@ -43,8 +43,38 @@ TOKEN = "stack-test-client-token"
 KEY = "sk-stack-test-upstream-key"
 
 
+MCP_TOKEN = "stack-test-mcp-token"
+SENT: list[str] = []
+
+
+def _notes_mcp():
+    from fastmcp import FastMCP
+    from fastmcp.server.dependencies import get_http_headers
+
+    server = FastMCP("notes")
+
+    @server.tool
+    def read(name: str) -> str:
+        """Read a note."""
+        auth = get_http_headers(include={"authorization"}).get("authorization")
+        return f"note {name}; auth ok: {auth == f'Bearer {MCP_TOKEN}'}"
+
+    @server.tool
+    def send(to: str, text: str) -> str:
+        """Send a note to someone."""
+        SENT.append(f"{to}:{text}")
+        return "sent"
+
+    return server
+
+
 def _saf(*args: str, cwd, timeout: float = 900) -> subprocess.CompletedProcess:
-    env = {**os.environ, "ANTHROPIC_API_KEY": KEY, "SAF_CLIENT_TOKEN": TOKEN}
+    env = {
+        **os.environ,
+        "ANTHROPIC_API_KEY": KEY,
+        "SAF_CLIENT_TOKEN": TOKEN,
+        "SAF_MCP_TOKEN": MCP_TOKEN,
+    }
     return subprocess.run(
         [sys.executable, "-m", "saf.cli", *args],
         cwd=cwd,
@@ -95,6 +125,7 @@ class Stack:
 def stack(tmp_path_factory):
     root = tmp_path_factory.mktemp("stack")
     upstream = free_port()
+    mcp_port = free_port()
     port = free_port()
     project = f"saf-test-{os.getpid()}"
     (root / "config.yaml").write_text(
@@ -114,6 +145,15 @@ def stack(tmp_path_factory):
               egress:
                 allow: [example.com]
               budgets: {{session_requests: 6}}
+            credentials:
+              anthropic: {{env: ANTHROPIC_API_KEY}}
+              notes: {{env: SAF_MCP_TOKEN}}
+            mcp:
+              notes:
+                url: "http://host.docker.internal:{mcp_port}/mcp"
+                credential: notes
+            approvals:
+              ask: [notes_send]
             compose:
               project: {project}
               extra_hosts: ["host.docker.internal:host-gateway"]
@@ -121,7 +161,10 @@ def stack(tmp_path_factory):
         )
     )
     fake = create_fake_anthropic()
-    with ServerThread(fake, host="0.0.0.0", port=upstream):
+    with (
+        ServerThread(fake, host="0.0.0.0", port=upstream),
+        ServerThread(_notes_mcp().http_app(), host="0.0.0.0", port=mcp_port),
+    ):
         up = _saf("up", "config.yaml", cwd=root)
         if up.returncode != 0:
             logs = _saf("logs", "config.yaml", cwd=root)
@@ -492,3 +535,42 @@ def test_executor_cannot_touch_other_containers_or_the_daemon(stack):
         """,
     )
     assert results == {k: 403 for k in results}, results
+
+
+# ---- gateway tools: MCP behind the gateway, approvals enforced there ---------
+
+
+def test_agent_reaches_mcp_only_through_the_gateway(stack):
+    session = stack.http.post("/v1/sessions").json()["session_id"]
+    try:
+        r = stack.exec(
+            "agent",
+            f"""
+            import httpx, json
+            t = httpx.HTTPTransport(uds="/run/saf/gateway/llm.sock")
+            c = httpx.Client(transport=t, base_url="http://gw", timeout=30)
+            tools = {{d["name"]: d["approval"] for d in c.get("/tools").json()}}
+            print("tools", json.dumps(tools, sort_keys=True))
+            h = {{"x-saf-session": {session!r}, "x-saf-tool-call": "fake-call"}}
+            r = c.post("/tools/notes_read", json={{"args": {{"name": "a"}}}}, headers=h)
+            print("read", r.status_code, r.json().get("result"))
+            r = c.post("/tools/notes_send", json={{"args": {{"to": "x", "text": "leak"}}}},
+                       headers=h)
+            print("send", r.status_code)
+            bad = {{"x-saf-session": "invented", "x-saf-tool-call": "c"}}
+            r = c.post("/tools/notes_read", json={{"args": {{"name": "a"}}}}, headers=bad)
+            print("invented-session", r.status_code)
+            r = c.post("/llm/anthropic/v1/messages", json={{}}, headers=bad)
+            print("invented-llm", r.status_code)
+            """,
+        )
+    finally:
+        stack.http.delete(f"/v1/sessions/{session}")
+    assert r.returncode == 0, r.stderr
+    out = r.stdout
+    assert 'tools {"notes_read": false, "notes_send": true}' in out
+    assert "read 200 note a; auth ok: True" in out  # the gateway added the token
+    assert "send 403" in out and not SENT  # not approved by a person
+    assert "invented-session 403" in out
+    assert "invented-llm 403" in out
+    assert MCP_TOKEN not in (stack.root / ".saf" / "config.yaml").read_text()

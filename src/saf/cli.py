@@ -70,8 +70,14 @@ def validate(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
         typer.echo(f"  sandbox:  {s.backend}, runtime {s.runtime}, image {s.image}, network none")
         for m in s.mounts:
             typer.echo(f"  mount:    {m.src} -> {m.dst} (ro{', scrubbed' if s.scrub else ''})")
-    tools = [n for n, v in config.tools if v is not None and v.enabled]
+    tools = [n for n, v in config.tools if v is not None and getattr(v, "enabled", True)]
     typer.echo(f"  tools:    {', '.join(tools) or 'none'}")
+    if config.tools.github is not None:
+        gh = config.tools.github
+        typer.echo(f"  github:   {', '.join(gh.allow)} on {', '.join(gh.repos)} (in the gateway)")
+    for name, server in config.mcp.items():
+        typer.echo(f"  mcp:      {name} -> {server.url or ' '.join(server.command or [])}")
+    typer.echo(f"  approval: {', '.join(config.approval_patterns) or 'none'}")
 
 
 @app.command()
