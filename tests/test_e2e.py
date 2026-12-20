@@ -1,0 +1,45 @@
+"""Full `saf run`: gateway, executor and agent processes, a fake model upstream, a real sandbox."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from .conftest import ServerThread, bwrap_available, docker_available, free_port
+from .fake_anthropic import create_fake_anthropic
+
+backend = "docker" if docker_available() else "subprocess" if bwrap_available() else None
+pytestmark = pytest.mark.skipif(backend is None, reason="needs Docker or bubblewrap")
+
+
+def test_saf_run_end_to_end(tmp_path):
+    port = free_port()
+    fake = create_fake_anthropic()
+    (tmp_path / "config.yaml").write_text(
+        "agent:\n"
+        "  model: anthropic:claude-sonnet-5-5\n"
+        f"sandbox: {{backend: {backend}}}\n"
+        "gateway:\n"
+        f"  upstreams: {{anthropic: {{url: 'http://127.0.0.1:{port}', "
+        "auth_header: x-api-key, auth_scheme: null}}\n"
+    )
+    env = {**os.environ, "ANTHROPIC_API_KEY": "sk-e2e-real-key"}
+    with ServerThread(fake, port=port):
+        proc = subprocess.run(
+            [sys.executable, "-m", "saf.cli", "run", "compute", "-c", "config.yaml"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    assert "TOOL SAID: exit code: 0" in proc.stdout
+    assert "42" in proc.stdout
+    assert "key-in-sandbox: None" in proc.stdout  # the sandbox never sees the key
+    # The real key reached the upstream on every call; the placeholder never did.
+    keys = {r["headers"].get("x-api-key") for r in fake.state.requests}
+    assert keys == {"sk-e2e-real-key"}
+    audit = (tmp_path / "var" / "audit" / "gateway.jsonl").read_text()
+    assert audit.count("llm.request") == 2 and "sk-e2e-real-key" not in audit

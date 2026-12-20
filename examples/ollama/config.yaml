@@ -1,0 +1,9 @@
+# Any Pydantic AI model works. This one runs on a local Ollama server, so no key is needed.
+# Run: ollama pull llama3.2 && saf chat examples/ollama/config.yaml
+agent:
+  model: ollama:llama3.2
+  instructions: Be brief.
+sandbox: true
+gateway:
+  upstreams:
+    ollama: {url: "http://localhost:11434/v1", requires_key: false}

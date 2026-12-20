@@ -1,0 +1,95 @@
+from pathlib import Path
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from saf.agent.builder import (
+    build_agent,
+    build_model,
+    format_result,
+    gateway_http_client,
+    gateway_provider_factory,
+)
+from saf.config import parse_config
+from saf.executor import Executor, create_app
+from saf.providers import PLACEHOLDER_KEY
+from saf.runtime import filtered_env
+
+from .conftest import ServerThread, requires_bwrap
+
+
+def test_providers_point_at_the_gateway(tmp_path):
+    factory = gateway_provider_factory(gateway_http_client(tmp_path / "g.sock"))
+    for name in ("anthropic", "openai", "google", "openai-chat"):
+        provider = factory(name)
+        assert "saf-gateway/llm/" in str(provider.base_url), name
+
+
+def test_build_model_uses_placeholder_key(tmp_path):
+    config = parse_config({"agent": {"model": "openai:gpt-5"}}, check_credentials=False).config
+    model = build_model(config, tmp_path / "g.sock")
+    assert model.model_name == "gpt-5"
+    assert PLACEHOLDER_KEY in repr(model.client.api_key)
+
+
+def test_filtered_env_drops_secrets(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+    monkeypatch.setenv("SAF_DEBUG", "1")
+    env = filtered_env()
+    assert "PATH" in env and env["SAF_DEBUG"] == "1"
+    assert not {"ANTHROPIC_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"} & set(env)
+
+
+def test_format_result():
+    text = format_result(
+        {
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": "boom",
+            "timed_out": True,
+            "stderr_truncated": True,
+        }
+    )
+    assert "exit code: 1" in text and "time limit" in text and "cut at the output limit" in text
+
+
+@requires_bwrap
+async def test_run_python_goes_through_the_executor(tmp_path):
+    """The model asks for run_python; the call reaches the executor over its socket."""
+    config = parse_config(
+        {
+            "agent": {"model": "anthropic:x", "instructions": "be brief"},
+            "sandbox": {"backend": "subprocess"},
+            "gateway": {"audit": {"path": str(tmp_path / "audit")}},
+        },
+        check_credentials=False,
+    ).config
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        assert [t.name for t in info.function_tools] == ["run_python"]
+        returns = [
+            p for m in messages for p in getattr(m, "parts", []) if isinstance(p, ToolReturnPart)
+        ]
+        if not returns:
+            return ModelResponse(parts=[ToolCallPart("run_python", {"code": "print(2 + 2)"})])
+        return ModelResponse(parts=[TextPart(f"result: {returns[0].content}")])
+
+    sock = Path(f"/tmp/saf-test-{tmp_path.name[-8:]}.sock")
+    executor = Executor(config)
+    with ServerThread(create_app(config, executor), uds=str(sock)):
+        agent = build_agent(config, tmp_path / "unused.sock", sock, model=FunctionModel(model_fn))
+        result = await agent.run("add")
+    sock.unlink(missing_ok=True)
+    assert "stdout:\n4" in result.output
+    assert (tmp_path / "audit" / "executor.jsonl").read_text().count("job.finished") == 1
+
+
+def test_run_python_requires_executor(tmp_path):
+    config = parse_config(
+        {"agent": {"model": "anthropic:x"}, "sandbox": True}, check_credentials=False
+    ).config
+    with pytest.raises(ValueError, match="executor"):
+        build_agent(config, tmp_path / "g.sock", None)

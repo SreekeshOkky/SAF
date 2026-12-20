@@ -1,0 +1,83 @@
+# config.yaml reference
+
+Only `agent.model` is required. Unknown keys are errors, so a typo never silently turns a protection off.
+
+## `agent` (required)
+
+A [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/), passed to `Agent.from_spec`. Use any spec field: `instructions`, `model_settings`, `capabilities`, `output_schema`, `retries`, and so on.
+
+`model` must name its provider, for example `anthropic:claude-sonnet-5-5`, `openai:gpt-5`, `google:gemini-3-pro` or `ollama:llama3.2`. SAF points that provider at the gateway. Bedrock and Vertex AI are not supported yet, because they use cloud signing instead of an API key.
+
+## `name`
+
+A label for logs. Default `saf-agent`.
+
+## `profile`
+
+`local` (default). `compose` arrives in Phase 1 and `cluster` in Phase 3.
+
+## `credentials`
+
+A map of provider name to a secret reference. Only the gateway reads these.
+
+```yaml
+credentials:
+  anthropic: {env: ANTHROPIC_API_KEY}
+  openai: {file: /run/secrets/openai_key}
+```
+
+If a provider has no entry, SAF uses its usual environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, ...). Any literal string under a key ending in `api_key`, `token`, `password`, `secret` or `private_key`, anywhere in the file, is rejected.
+
+## `sandbox`
+
+`sandbox: true` turns on the defaults below and gives the agent `run_python`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `backend` | `docker` | `docker`: one hardened container per run. `subprocess`: bubblewrap on Linux. |
+| `runtime` | `auto` | `auto` uses gVisor (`runsc`) when Docker has it, else `runc`. `runsc` fails if gVisor is missing. |
+| `allow_runc` | `false` | Allow `runc` outside the `local` profile. |
+| `image` | `python:3.12-slim` | Image for the docker backend. It needs `python` and coreutils `timeout`. |
+| `network` | `none` | Always `none`. |
+| `user` | `65534:65534` | User the code runs as inside the container. |
+| `limits.memory` | `256m` | Memory, with swap disabled. |
+| `limits.cpus` | `1` | CPUs (docker backend). |
+| `limits.pids` | `128` | Processes and threads (docker backend). |
+| `limits.timeout` | `30s` | Wall-clock limit for the code. |
+| `limits.output` | `1MiB` | Bytes kept from stdout and from stderr. |
+| `limits.tmp` | `64m` | Size of the writable, `noexec` `/tmp`. |
+| `mounts` | `[]` | `{src, dst}` pairs, always read-only. `src` is relative to the config file. |
+| `scrub` | `true` | Copy mounts without credential files and symlinks. With `false`, `src` is bind-mounted as is and must be readable by `user`. |
+| `allow_unsandboxed` | `false` | Let the subprocess backend run without bubblewrap. Tests only. |
+
+## `tools`
+
+```yaml
+tools:
+  run_python: true                 # or {description: "extra words for the model"}
+```
+
+`run_python` is on whenever `sandbox` is set. It always runs in the sandbox.
+
+## `gateway`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `upstreams` | built in | Add or override a provider: `{url, auth_header, auth_scheme, default_env, requires_key}`. |
+| `audit.sink` | `jsonl` | `jsonl`, `stdout` or `none`. |
+| `audit.path` | `./var/audit` | Folder for `gateway.jsonl` and `executor.jsonl`. |
+| `timeout` | `600s` | Upstream request timeout. |
+
+Example: a self-hosted OpenAI-compatible server.
+
+```yaml
+agent:
+  model: openai-chat:my-model
+gateway:
+  upstreams:
+    openai: {url: "http://llm.internal:8000/v1", default_env: INTERNAL_LLM_KEY}
+```
+
+## `runtime_dir`
+
+Where the gateway and executor put their Unix sockets and logs. Default `./var/run`. If the path is too long for a Unix socket, SAF uses a private temporary folder.
