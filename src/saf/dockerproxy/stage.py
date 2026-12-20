@@ -18,7 +18,7 @@ import shutil
 import stat
 from pathlib import Path, PurePosixPath
 
-from .policy import Denied
+from .policy import Denied, is_sandbox_name
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0)
@@ -43,6 +43,8 @@ class Stager:
 
     def stage(self, name: str, index: int, src: str) -> str:
         """Copy ``src`` (inside the jobs root) to the staging folder; return the copy's path."""
+        if not is_sandbox_name(name):
+            raise Denied(f"not a sandbox name: {name!r}")
         rel = PurePosixPath(src).relative_to(PurePosixPath(self.jobs_root))
         target = self.stage_root / name / str(index)
         target.parent.mkdir(mode=0o711, parents=True, exist_ok=True)
@@ -73,7 +75,13 @@ class Stager:
             os.close(fd)
         return str(target)
 
+    def exists(self, name: str) -> bool:
+        return is_sandbox_name(name) and (self.stage_root / name).exists()
+
     def remove(self, name: str) -> None:
+        """Remove a sandbox's staged copies. ``name`` must be a sandbox name."""
+        if not is_sandbox_name(name):
+            raise ValueError(f"not a sandbox name: {name!r}")
         shutil.rmtree(self.stage_root / name, ignore_errors=True)
 
 

@@ -48,11 +48,16 @@ def run_once(config: SAFConfig, prompt: str) -> int:
     client = StackClient(config)
     try:
         session = client.new_session()
-        reply = client.send(session, prompt)
-        client.end(session)
     except (httpx.HTTPError, RuntimeError) as e:
         print(f"error: {e} (is the stack up? run `saf up`)", file=sys.stderr)
         return 1
+    try:
+        reply = client.send(session, prompt)
+    except (httpx.HTTPError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        client.end(session)
     print(reply["output"])
     return 0
 

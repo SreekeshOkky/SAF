@@ -26,6 +26,8 @@ credentials:
   openai: {file: /run/secrets/openai_key}
 ```
 
+A relative `file:` path is relative to the config file, like every other path in it.
+
 Provider aliases such as `google-gla` or `openai-chat` are read as their provider (`google`, `openai`). If a provider has no entry, SAF uses its usual environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, ...). Any literal string under a key ending in `api_key`, `token`, `password`, `secret` or `private_key`, anywhere in the file, is rejected.
 
 ## `sandbox`
@@ -105,7 +107,7 @@ Settings for `saf up`. All optional.
 | `pids` | `256` | Process limit for each SAF service container. |
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
 
-`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs and secrets to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again.
+`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs and secrets to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
 
 ## `runtime_dir`
 

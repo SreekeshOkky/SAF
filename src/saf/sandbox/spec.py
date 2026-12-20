@@ -57,6 +57,11 @@ def docker_bytes(value: str) -> int:
     )
 
 
+def log_max_bytes(output_limit: int) -> int:
+    """Largest container log a sandbox may keep: room for the output limit and stderr."""
+    return max(output_limit * 4, 65536)
+
+
 @cache
 def seccomp_profile() -> str:
     """Docker's default seccomp profile with ``SECCOMP_EXTRA_DENY`` removed, as JSON."""
@@ -110,7 +115,7 @@ def create_body(
             # from filling the host's disk with logs first.
             "LogConfig": {
                 "Type": "json-file",
-                "Config": {"max-size": str(max(lim.output * 4, 65536)), "max-file": "1"},
+                "Config": {"max-size": str(log_max_bytes(lim.output)), "max-file": "1"},
             },
         },
     }

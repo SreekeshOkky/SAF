@@ -83,7 +83,13 @@ def test_policy_accepts_the_sandbox_spec(policy):
         {"Tmpfs": {"/tmp": "rw,size=10g"}},
         {"Tmpfs": {"/tmp": "rw,nosuid,nodev,size=64m"}},
         {"LogConfig": {"Type": "none"}},
+        {"LogConfig": {"Type": "json-file", "Config": {"max-size": "500g", "max-file": "1"}}},
+        {"LogConfig": {"Type": "json-file", "Config": {"max-size": "junk", "max-file": "1"}}},
+        {"LogConfig": {"Type": "json-file", "Config": {"max-size": "64k", "max-file": "9"}}},
         {"VolumesFrom": ["saf-gateway-1"]},
+        # Empty lists replace Docker's default /proc masks with none.
+        {"MaskedPaths": []},
+        {"ReadonlyPaths": []},
     ],
 )
 def test_policy_refuses_weaker_host_config(policy, change):
@@ -241,10 +247,65 @@ async def test_proxy_forwards_staged_binds_and_refuses_the_rest(tmp_path, policy
             assert r.status_code == 403 and "denied by SAF Docker proxy" in r.text
             assert (await c.get("/containers/json")).status_code == 403
 
+            # A second create with a name in use must not touch the first one's copies.
+            r = await c.post(
+                "/containers/create",
+                params={"name": "saf-sbx-x1"},
+                json=create_body(p.sandbox, "runsc", script, []),
+            )
+            assert r.status_code == 403 and Path(src).exists()
+
             r = await c.delete(f"/containers/{'c' * 64}", params={"force": "1"})
             assert r.status_code == 204
             assert not Path(src).exists()
     assert len(seen) == 2  # create and delete only
+
+
+async def test_proxy_denials_never_delete_outside_the_stage(tmp_path, policy):
+    p, _ = policy
+    victim = tmp_path / "audit-victim"
+    victim.mkdir()
+    (victim / "gateway.jsonl").write_text("{}")
+    cfg = compose_config(tmp_path)
+    app = create_proxy(
+        cfg,
+        p,
+        str(tmp_path / "stage"),
+        transport=httpx.MockTransport(lambda r: httpx.Response(204)),
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://d"
+        ) as c:
+            for name in ("../audit-victim", str(victim), "saf-sbx-../../audit-victim"):
+                for method, path in (("GET", "/x"), ("POST", "/containers/create")):
+                    r = await c.request(method, path, params={"name": name})
+                    assert r.status_code == 403
+    assert (victim / "gateway.jsonl").exists()
+    with pytest.raises(ValueError):
+        Stager(tmp_path, tmp_path / "stage").remove("../audit-victim")
+
+
+async def test_proxy_refuses_repeated_query_keys(tmp_path, policy):
+    p, _ = policy
+    seen = []
+
+    def docker(request):
+        seen.append(request)
+        return httpx.Response(200)
+
+    cfg = compose_config(tmp_path)
+    app = create_proxy(cfg, p, str(tmp_path / "stage"), transport=httpx.MockTransport(docker))
+    name, _, tag = p.sandbox.image.partition(":")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://d"
+        ) as c:
+            r = await c.post(f"/images/create?fromImage=attacker/img&fromImage={name}&tag={tag}")
+            assert r.status_code == 403 and "repeated" in r.text
+            r = await c.post("/containers/create?name=saf-sbx-a&name=saf-sbx-b", json={})
+            assert r.status_code == 403 and "repeated" in r.text
+    assert seen == []
 
 
 # ---- usage and budgets ------------------------------------------------------
@@ -418,3 +479,100 @@ def test_render_isolates_services(tmp_path, monkeypatch):
     assert [f.read_text() for f in secret_files] == ["sk-render-test"]
     assert all(os.stat(f).st_mode & 0o077 == 0 for f in secret_files)
     assert services["agent"]["environment"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
+
+    # Each service mounts only its own audit folder; the agent has none.
+    audit = tmp_path / ".saf" / "audit"
+    for name in ("gateway", "executor", "docker-proxy"):
+        vols = [v for v in services[name]["volumes"] if str(audit) in v]
+        assert vols == [f"{audit / name}:/var/saf/audit"]
+    assert not any(str(audit) in v for v in services["agent"]["volumes"])
+
+    # The image gets only the package, never the checkout's .env.
+    dockerfile = services["gateway"]["build"]["dockerfile_inline"]
+    assert "COPY . " not in dockerfile and "COPY src /src/src" in dockerfile
+
+
+def test_render_twice_after_init_took_the_folders(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
+    raw = {"profile": "compose", "agent": MODEL, "sandbox": True}
+    config = parse_config(raw, base_dir=tmp_path).config
+    render(config, raw, tmp_path / ".saf")
+    real_stat = Path.stat
+
+    def stat(self, *a, **k):  # as if `init` had chowned these to root
+        st = real_stat(self, *a, **k)
+        if self.name in ("stage", "docker-proxy"):
+            return os.stat_result((st.st_mode, *st[1:4], os.getuid() + 1, *st[5:]))
+        return st
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(os, "chmod", _fail_on_root_owned(os.chmod))
+    render(config, raw, tmp_path / ".saf")
+
+
+def _fail_on_root_owned(chmod):
+    def wrapped(path, mode, *a, **k):
+        if Path(path).name in ("stage", "docker-proxy"):
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return chmod(path, mode, *a, **k)
+
+    return wrapped
+
+
+def test_services_load_a_config_whose_mounts_only_the_executor_has(tmp_path):
+    raw = {
+        "profile": "compose",
+        "agent": MODEL,
+        "sandbox": {"mounts": [{"src": "/nonexistent/data", "dst": "/data"}]},
+    }
+    from saf.config import ConfigError
+
+    with pytest.raises(ConfigError, match="mount sources"):
+        parse_config(raw, base_dir=tmp_path, check_credentials=False)
+    parse_config(raw, base_dir=tmp_path, check_credentials=False, check_mounts=False)
+
+
+def test_secret_files_are_relative_to_the_config(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "token.txt").write_text("tok")
+    (proj / "key.txt").write_text("sk")
+    monkeypatch.chdir(tmp_path)
+    raw = {
+        "profile": "compose",
+        "agent": MODEL,
+        "credentials": {"anthropic": {"file": "key.txt"}},
+        "gateway": {"client_token": {"file": "token.txt"}},
+    }
+    config = parse_config(raw, base_dir=proj).config
+    assert config.gateway.client_token.resolve() == "tok"
+    assert config.credential_for("anthropic").resolve() == "sk"
+
+
+async def test_agent_server_drops_idle_sessions(tmp_path):
+    from pydantic_ai import Agent
+    from pydantic_ai.models.test import TestModel
+
+    from saf.agent.server import create_app as create_agent_app
+
+    config = compose_config(tmp_path)
+    app = create_agent_app(
+        config,
+        tmp_path / "gw.sock",
+        None,
+        agent=Agent(TestModel()),
+        max_sessions=2,
+        idle_timeout=3600,
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://a") as c:
+        ids = [(await c.post("/sessions")).json()["session_id"] for _ in range(2)]
+        await c.post(f"/sessions/{ids[1]}/messages", json={"prompt": "hi"})
+        # Full: the least recently used session makes room instead of a 429.
+        r = await c.post("/sessions")
+        assert r.status_code == 200
+        assert (
+            await c.post(f"/sessions/{ids[0]}/messages", json={"prompt": "x"})
+        ).status_code == 404
+        assert (
+            await c.post(f"/sessions/{ids[1]}/messages", json={"prompt": "x"})
+        ).status_code == 200

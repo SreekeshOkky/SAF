@@ -58,6 +58,7 @@ def create_app(
         )
         yield
         await client.aclose()
+        stager.reset()  # leave no root-owned copies behind
 
     def _staged(body: dict, name: str) -> dict:
         """Point binds from the jobs folder at proxy-owned copies."""
@@ -78,7 +79,12 @@ def create_app(
         path = "/" + path
         params = dict(request.query_params)
         body = await request.body()
+        staging: str | None = None  # set once this request starts copying files
         try:
+            # Docker reads the first value of a repeated key; the policy would see
+            # the last. Refuse repeats so both see the same request.
+            if len(request.query_params.multi_items()) != len(params):
+                raise Denied("repeated query parameters are not allowed")
             kind = policy.check(request.method, path, params)
             if kind == "create":
                 try:
@@ -86,15 +92,19 @@ def create_app(
                 except json.JSONDecodeError as e:
                     raise Denied("create body is not JSON") from e
                 policy.check_create(parsed)
-                body = json.dumps(_staged(parsed, params["name"])).encode()
+                if stager.exists(params["name"]):
+                    raise Denied("a sandbox with this name is already staged")
+                staging = params["name"]
+                body = json.dumps(_staged(parsed, staging)).encode()
         except Denied as e:
-            stager.remove(params.get("name", "-"))
+            if staging is not None:  # only what this request copied
+                stager.remove(staging)
             audit.write("docker.denied", method=request.method, path=path, reason=str(e))
             return JSONResponse({"message": f"denied by SAF Docker proxy: {e}"}, 403)
 
         headers = {k: v for k, v in request.headers.items() if k.lower() not in _DROP_HEADERS}
         upstream = client.build_request(
-            request.method, path, params=request.query_params, headers=headers, content=body
+            request.method, path, params=params, headers=headers, content=body
         )
         response = await client.send(upstream, stream=True)
 

@@ -28,9 +28,9 @@ agent:
 {sandbox}"""
 
 
-def _load(path: Path, check_credentials: bool = True):
+def _load(path: Path, check_credentials: bool = True, check_mounts: bool = True):
     try:
-        report = load_config(path, check_credentials=check_credentials)
+        report = load_config(path, check_credentials=check_credentials, check_mounts=check_mounts)
     except ConfigError as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(2) from e
@@ -300,7 +300,8 @@ def docker_proxy_cmd(
 ):
     from .dockerproxy.app import build_policy, create_app
 
-    config = _load(path, check_credentials=False)
+    # Docker binds the mount sources from the host; the proxy only compares paths.
+    config = _load(path, check_credentials=False, check_mounts=False)
     # Runs as root without capabilities in its own volume; the socket must be
     # usable by the executor's user, the only other service that mounts it.
     _serve(
@@ -336,7 +337,8 @@ def gateway_serve_cmd(
 ):
     from .gateway.serve import serve_gateway
 
-    config = _load(path)
+    # Only the executor mounts the sandbox's host folders.
+    config = _load(path, check_mounts=False)
     asyncio.run(serve_gateway(config, llm_socket, egress_socket, agent_socket, port=port))
 
 
@@ -350,7 +352,8 @@ def agent_server_cmd(
 ):
     from .agent.server import create_app
 
-    config = _load(path, check_credentials=False)  # the agent has no keys, by design
+    # The agent has no keys and no host folders, by design.
+    config = _load(path, check_credentials=False, check_mounts=False)
     _serve(create_app(config, gateway_socket, executor_socket, egress_socket), socket)
 
 

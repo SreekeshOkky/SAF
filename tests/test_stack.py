@@ -333,7 +333,7 @@ def test_agent_cannot_bypass_gateway_budget(stack):
     assert codes[3] == 429
     events = [
         json.loads(line)
-        for line in (stack.root / ".saf/audit/gateway.jsonl").read_text().splitlines()
+        for line in (stack.root / ".saf/audit/gateway/gateway.jsonl").read_text().splitlines()
     ]
     assert any(
         e["event"] == "llm.denied" and e.get("reason") == "budget" and e.get("session") == session

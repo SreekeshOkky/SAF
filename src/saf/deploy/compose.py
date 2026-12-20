@@ -32,6 +32,8 @@ SOCKET_ROOT = "/run/saf"
 CONFIG_PATH = "/etc/saf/config.yaml"
 AUDIT_PATH = "/var/saf/audit"
 SEC_PREFIX = "saf_"
+# Services that write an audit log, each into its own folder under .saf/audit.
+AUDITED = ("gateway", "executor", "docker-proxy")
 
 # Volumes, one per link, each mounted only by the two services it joins.
 VOLUMES = {
@@ -43,7 +45,9 @@ VOLUMES = {
 
 DOCKERFILE_FROM_SOURCE = """\
 FROM python:3.12-slim
-COPY . /src
+# Only what the package needs: never a developer's .env or other local files.
+COPY pyproject.toml README.md LICENSE NOTICE /src/
+COPY src /src/src
 RUN --mount=type=secret,id=build_ca,required=false \\
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
     pip install --no-cache-dir --disable-pip-version-check /src
@@ -112,7 +116,7 @@ def resolve_config(
     """The config as the containers see it, and the Compose secrets it needs.
 
     Every secret becomes a Compose secret mounted only into the gateway; paths
-    become absolute; audit logs go to the shared audit folder.
+    become absolute; each service writes its audit log to its own folder.
     """
     resolved = yaml.safe_load(yaml.safe_dump(raw))  # deep copy
     secrets: dict[str, dict] = {}
@@ -162,6 +166,12 @@ def resolve_config(
     return resolved, secrets
 
 
+def _chmod_if_owned(path: Path, mode: int) -> None:
+    """``init`` hands some folders to root or the service user; leave those as they are."""
+    if path.stat().st_uid == os.getuid():
+        os.chmod(path, mode)
+
+
 def _hardened(config: SAFConfig, seccomp_file: Path, user: str) -> dict[str, Any]:
     return {
         "image": config.compose.image,
@@ -197,10 +207,11 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
     out = (out_dir or config.base_dir / ".saf").resolve()
     out.mkdir(parents=True, exist_ok=True)
     jobs, stage, audit = out / "jobs", out / "stage", out / "audit"
-    for d in (jobs, stage, audit):
+    audit_dirs = {svc: audit / svc for svc in AUDITED}
+    for d in (jobs, stage, audit, *audit_dirs.values()):
         d.mkdir(exist_ok=True)
-    for d in (out, jobs, stage, audit):
-        os.chmod(d, 0o700 if d is out else 0o750)
+    for d in (out, jobs, stage, audit, *audit_dirs.values()):
+        _chmod_if_owned(d, 0o700 if d is out else 0o750)
 
     seccomp_file = out / "seccomp.json"
     seccomp_file.write_text(seccomp_profile())
@@ -214,7 +225,9 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
 
     user = service_user()
     cfg_mount = f"{config_file}:{CONFIG_PATH}:ro"
-    audit_mount = f"{audit}:{AUDIT_PATH}"
+    # Each service sees only its own audit folder, so a compromised executor
+    # cannot rewrite the gateway's or the Docker proxy's record of it.
+    audit_mount = {svc: f"{d}:{AUDIT_PATH}" for svc, d in audit_dirs.items()}
     needs_executor = config.needs_executor
     egress = bool(config.gateway.egress.allow)
     sock = {name: f"{SOCKET_ROOT}/{name}" for name in VOLUMES}
@@ -223,7 +236,8 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
     private = " ".join(f"{SOCKET_ROOT}/{n}" for n in ("gateway", "agent", "exec"))
     # The Docker proxy runs as root without capabilities, so the folders it
     # writes to are shared with it through group 0 rather than ownership.
-    shared = f"{SOCKET_ROOT}/docker {AUDIT_PATH}"
+    shared = f"{SOCKET_ROOT}/docker {AUDIT_PATH}/docker-proxy"
+    own = " ".join(f"{AUDIT_PATH}/{svc}" for svc in AUDITED if svc != "docker-proxy")
     uid = user.split(":")[0]
     services["init"] = {
         "image": config.compose.image,
@@ -231,11 +245,13 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
         "network_mode": "none",
         "entrypoint": ["sh", "-c"],
         "command": [
-            f"chown {user} {private} {jobs} && chmod 0700 {private} && chmod 0755 {jobs} "
+            f"chown {user} {private} {jobs} {own} && chmod 0700 {private} {own} "
+            f"&& chmod 0755 {jobs} "
             f"&& chown {uid}:0 {shared} && chmod 0770 {shared} "
             f"&& chown 0:0 {stage} && chmod 0711 {stage}"
         ],
-        "volumes": [_vol(n) for n in VOLUMES] + [f"{jobs}:{jobs}", f"{stage}:{stage}", audit_mount],
+        "volumes": [_vol(n) for n in VOLUMES]
+        + [f"{jobs}:{jobs}", f"{stage}:{stage}", f"{audit}:{AUDIT_PATH}"],
         "cap_drop": ["ALL"],
         "cap_add": ["CHOWN", "FOWNER"],
         "security_opt": ["no-new-privileges:true"],
@@ -261,7 +277,7 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
         "ports": [f"{config.gateway.bind}:{config.gateway.port}:8080"],
         "networks": ["egress"],
         "secrets": sorted(secrets),
-        "volumes": [_vol("gateway"), _vol("agent"), cfg_mount, audit_mount],
+        "volumes": [_vol("gateway"), _vol("agent"), cfg_mount, audit_mount["gateway"]],
         "extra_hosts": list(config.compose.extra_hosts),
         "depends_on": {**after_init, "agent": {"condition": "service_healthy"}},
         "healthcheck": _probe(f"{sock['gateway']}/llm.sock", "/health"),
@@ -320,7 +336,8 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
             ],
             "network_mode": "none",
             # Jobs live at the same path on the host and here, so Docker can bind them.
-            "volumes": [_vol("exec"), _vol("docker"), f"{jobs}:{jobs}", cfg_mount, audit_mount]
+            "volumes": [_vol("exec"), _vol("docker"), f"{jobs}:{jobs}", cfg_mount]
+            + [audit_mount["executor"]]
             + [f"{src}:{src}:ro" for src in mount_srcs],
             "depends_on": {**after_init, "docker-proxy": {"condition": "service_healthy"}},
             "healthcheck": _probe(f"{sock['exec']}/executor.sock", "/health"),
@@ -349,7 +366,7 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
                 f"{stage}:{stage}",
                 "/var/run/docker.sock:/var/run/docker.sock",
                 cfg_mount,
-                audit_mount,
+                audit_mount["docker-proxy"],
             ],
             "depends_on": after_init,
             "healthcheck": _probe(f"{sock['docker']}/docker.sock", "/_ping"),

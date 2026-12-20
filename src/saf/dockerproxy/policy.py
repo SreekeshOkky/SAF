@@ -22,6 +22,7 @@ from ..sandbox.spec import (
     SANDBOX_LABEL,
     SANDBOX_NAME_PREFIX,
     docker_bytes,
+    log_max_bytes,
     sandbox_command,
     seccomp_profile,
 )
@@ -29,6 +30,15 @@ from ..sandbox.spec import (
 _SANDBOX_NAME = re.compile(re.escape(SANDBOX_NAME_PREFIX) + r"[a-z0-9]{1,32}")
 _VERSION_PREFIX = re.compile(r"^/v\d+\.\d+(?=/)")
 _CONTAINER_ACTION = re.compile(r"^/containers/([A-Za-z0-9_.-]+)(?:/(start|wait|kill|logs|json))?$")
+
+
+def is_sandbox_name(name: str) -> bool:
+    return bool(_SANDBOX_NAME.fullmatch(name or ""))
+
+
+# HostConfig keys that change Docker's defaults even when empty: ``[]`` means
+# "no masked paths", not "the default ones". They must be absent.
+_HOST_CONFIG_NEVER = {"MaskedPaths", "ReadonlyPaths"}
 
 # HostConfig keys a sandbox may set. Any other key must be absent or empty.
 _HOST_CONFIG_KEYS = {
@@ -109,12 +119,14 @@ class Policy:
                 raise Denied("only the sandbox image may be pulled")
             return "pull"
         if method == "POST" and path == "/containers/create":
-            if not _SANDBOX_NAME.fullmatch(params.get("name", "")):
+            if not is_sandbox_name(params.get("name", "")):
                 raise Denied(
                     f"sandbox names must be {SANDBOX_NAME_PREFIX} and 1-32 letters or digits"
                 )
             if set(params) - {"name"}:
                 raise Denied("container create options are not allowed")
+            if params["name"] in self.created:
+                raise Denied("a sandbox with this name already exists")
             return "create"
         match = _CONTAINER_ACTION.match(path)
         if match:
@@ -178,6 +190,9 @@ class Policy:
 
         hc = body.get("HostConfig")
         _expect(isinstance(hc, dict), "HostConfig is required")
+        never = sorted(_HOST_CONFIG_NEVER & set(hc))
+        if never:
+            raise Denied(f"HostConfig fields not allowed: {never}")
         extra = {
             k
             for k, v in hc.items()
@@ -222,10 +237,13 @@ class Policy:
 
         log = hc.get("LogConfig") or {}
         _expect(log.get("Type") == "json-file", "log driver must be json-file")
+        log_opts = log.get("Config") or {}
         _expect(
-            (log.get("Config") or {}).get("max-file") == "1"
-            and (log.get("Config") or {}).get("max-size"),
-            "log size must be capped",
+            isinstance(log_opts, dict)
+            and set(log_opts) == {"max-file", "max-size"}
+            and log_opts["max-file"] == "1"
+            and _size(log_opts["max-size"]) <= log_max_bytes(lim.output),
+            "log size must be capped at the sandbox's limit",
         )
 
         for bind in hc.get("Binds") or []:
@@ -245,6 +263,13 @@ class Policy:
             dst.startswith("/") and dst not in ("/", "/proc", "/sys", "/dev", "/tmp", "/etc"),
             f"bind destination {dst} is not allowed",
         )
+
+
+def _size(value: Any) -> int:
+    try:
+        return docker_bytes(str(value))
+    except ValueError:
+        return 1 << 62  # unreadable: treat as too large
 
 
 def _non_root(user: str) -> bool:
