@@ -486,6 +486,9 @@ def test_render_isolates_services(tmp_path, monkeypatch):
         vols = [v for v in services[name]["volumes"] if str(audit) in v]
         assert vols == [f"{audit / name}:/var/saf/audit"]
     assert not any(str(audit) in v for v in services["agent"]["volumes"])
+    # init reaches each one through its own mount, never through the 0750 parent.
+    assert f"{audit}:/var/saf/audit" not in services["init"]["volumes"]
+    assert f"{audit / 'gateway'}:/var/saf/audit/gateway" in services["init"]["volumes"]
 
     # The image gets only the package, never the checkout's .env.
     dockerfile = services["gateway"]["build"]["dockerfile_inline"]

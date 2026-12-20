@@ -123,7 +123,12 @@ def stack(tmp_path_factory):
     fake = create_fake_anthropic()
     with ServerThread(fake, host="0.0.0.0", port=upstream):
         up = _saf("up", "config.yaml", cwd=root)
-        assert up.returncode == 0, up.stdout[-3000:] + up.stderr[-3000:]
+        if up.returncode != 0:
+            logs = _saf("logs", "config.yaml", cwd=root)
+            _saf("down", "config.yaml", cwd=root)
+            pytest.fail(
+                up.stderr[-2000:] + "\n--- saf logs ---\n" + (logs.stdout + logs.stderr)[-4000:]
+            )
         try:
             s = Stack(root, port, project)
             s.fake = fake

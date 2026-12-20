@@ -250,8 +250,11 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
             f"&& chown {uid}:0 {shared} && chmod 0770 {shared} "
             f"&& chown 0:0 {stage} && chmod 0711 {stage}"
         ],
+        # Each audit folder is mounted on its own: init's root has no
+        # DAC_OVERRIDE, so it cannot look inside the user's 0750 audit folder.
         "volumes": [_vol(n) for n in VOLUMES]
-        + [f"{jobs}:{jobs}", f"{stage}:{stage}", f"{audit}:{AUDIT_PATH}"],
+        + [f"{jobs}:{jobs}", f"{stage}:{stage}"]
+        + [f"{d}:{AUDIT_PATH}/{svc}" for svc, d in audit_dirs.items()],
         "cap_drop": ["ALL"],
         "cap_add": ["CHOWN", "FOWNER"],
         "security_opt": ["no-new-privileges:true"],
