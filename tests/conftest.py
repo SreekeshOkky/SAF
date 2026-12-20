@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import uvicorn
@@ -54,3 +57,17 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+@pytest.fixture
+def sock_dir():
+    """A short directory to bind Unix sockets in.
+
+    A socket path must fit in sun_path (104 bytes on macOS, 108 on Linux), and
+    pytest's tmp_path can be longer than that, above all under macOS's $TMPDIR.
+    /tmp keeps the path short wherever it exists.
+    """
+    base = "/tmp" if os.path.isdir("/tmp") else None
+    path = Path(tempfile.mkdtemp(prefix="saf-", dir=base))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)

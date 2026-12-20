@@ -38,7 +38,8 @@ The gateway, executor and agent are separate processes started by `saf run` or `
 - **Egress:** the agent's HTTP clients go through a CONNECT proxy in the gateway that allows only `gateway.egress.allow` hosts and ports, refuses private, loopback, link-local and metadata addresses (unless `allow_private`), connects to the address it checked, and logs every attempt. Sandboxes never get a network.
 - **Docker:** the executor talks only to the Docker proxy. The proxy allows `_ping`, `version`, `info`, inspecting and pulling the sandbox image, creating containers that match SAF's sandbox spec exactly (image, command, non-root user, no network, `CapDrop: ALL`, read-only root, SAF seccomp profile, gVisor unless runc is allowed, limits no looser than the config's, read-only binds from the jobs folder), and starting, waiting on, killing, reading logs of and deleting the containers it created. Everything else is refused and logged. Before Docker sees a create, the proxy copies the job's files into a staging folder only it can write, opening each path with `O_NOFOLLOW`, so a compromised executor cannot use links or swapped folders to mount host paths.
 - **Services** run with a read-only root, `cap_drop: ALL`, `no-new-privileges`, the SAF seccomp profile, a private IPC namespace and memory and PID limits, as UID 10001 (the proxy runs as root with no capabilities so it can open the Docker socket). A one-shot `init` container with only `CHOWN` and `FOWNER` sets folder ownership and exits.
-- **Budgets** are counted in the gateway from the provider's own usage fields. The session id comes from the agent, so a compromised agent could spread calls across new session ids; `total_tokens` bounds that.
+- **Budgets** are counted in the gateway from the provider's own usage fields, per session. Sessions are created through the gateway's client API, and the gateway refuses model and tool calls for any other session id, so a compromised agent cannot invent sessions to dodge a budget.
+- **Gateway tools and approvals:** the brokered GitHub tool and MCP servers run in the gateway with their credentials. When a turn pauses for approval, the gateway records the calls the agent showed the client; when the client approves one, the gateway runs that tool once, for that session, call id and exactly those arguments (compared by SHA-256), and refuses it otherwise. A compromised agent cannot approve its own calls or change their arguments after approval. Approval for `run_python` is checked in the agent process; the code still runs only in the sandbox.
 - **Tested:** `tests/test_stack.py` runs escape attempts from inside a sandbox, the agent container and the executor container against a real stack.
 - **Limit:** the SAF service containers use runc, not gVisor, because gVisor does not, by default, let Unix sockets on shared volumes connect across containers. They run no model-written code.
 - **Limit:** the Docker proxy is the most trusted SAF component: a bug in it could expose the Docker daemon. It is small, has no network and is covered by its own tests.
@@ -51,10 +52,24 @@ Uses bubblewrap namespaces and rlimits, and needs bubblewrap 0.9 or newer so `/t
 
 Docker's default `runc` shares the host kernel with the sandbox, so a kernel exploit could escape it. SAF allows `runc` in the `local` profile and refuses it elsewhere unless you set `sandbox.allow_runc: true`. Install gVisor: <https://gvisor.dev/docs/user_guide/install/>.
 
+### Approvals in the `local` profile
+
+The terminal prompt in `saf chat` and `saf run` runs in the agent process, which runs as you. It protects against the model, not against a compromised agent process. Use the `compose` profile when that matters.
+
+## The lethal trifecta
+
+An agent that can read private data, reads content someone else wrote, and can send data out can be steered by that content into leaking the data ([Simon Willison](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)). `saf validate` (and every other command that loads the config) warns when a config gives one agent all three:
+
+- **Private data:** sandbox mounts, GitHub read scopes, MCP servers with `trust.private_data`.
+- **Content others wrote:** GitHub issues and pull requests, web capabilities such as `WebFetch`, `gateway.egress.allow`, MCP servers with `trust.untrusted_content`.
+- **A way out:** web capabilities, `gateway.egress.allow`, `github_comment` or `github_create_issue` without approval, MCP servers with `trust.can_send` whose tools don't all need approval.
+
+A tool that needs approval does not count as a way out. To clear the warning, require approval for the outbound tools or remove one of the three.
+
 ## Known gaps (planned)
 
-- Approvals for risky tool calls, and brokered credentialed tools (Phase 2).
-- Budgets keyed by client identity rather than agent-chosen session ids (Phase 2).
+- Approvals for `run_python` enforced outside the agent process (later).
+- Stdio MCP servers in their own container, so they can run in the `compose` profile (later).
 - TLS inspection for allowlisted egress (later). A hostname allowlist alone can be bypassed with domain fronting; SAF sandboxes have no network at all, so this applies only to agent-side web tools.
 
 ## References

@@ -87,6 +87,34 @@ def parse_config(
             "gateway.egress.allow is enforced only in the compose profile; in the local profile "
             "the agent process uses your machine's network"
         )
+    gh = config.tools.github
+    if gh is not None and gh.credential not in config.credentials:
+        raise ConfigError(
+            f"tools.github needs credentials.{gh.credential}, for example "
+            f"`{gh.credential}: {{env: GITHUB_TOKEN}}`"
+        )
+    for name, server in config.mcp.items():
+        if server.credential is not None and server.credential not in config.credentials:
+            raise ConfigError(f"mcp.{name} names credentials.{server.credential}, which is missing")
+        if server.command is not None and config.profile != "local":
+            raise ConfigError(
+                f"mcp.{name} is a stdio server; in the {config.profile} profile it would run "
+                "inside the gateway, next to your keys. Run it as an HTTP server and use `url`"
+            )
+    if check_credentials:
+        tool_creds = {gh.credential} if gh else set()
+        tool_creds |= {s.credential for s in config.mcp.values() if s.credential}
+        for name in sorted(tool_creds):
+            if not config.credentials[name].is_available():
+                report.warnings.append(
+                    f"credentials.{name} ({config.credentials[name].describe()}) is not "
+                    "available right now"
+                )
+    from .trifecta import check as trifecta
+
+    found = trifecta(config)
+    if found.complete:
+        report.warnings.append(found.warning())
     if config.gateway.client_token is not None and config.profile != "compose":
         report.warnings.append("gateway.client_token is used only by the compose profile's API")
     upstream = config.upstreams()[config.provider]

@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from .approve import ask
 from .config.models import SAFConfig
 
 
@@ -37,6 +38,18 @@ class StackClient:
             self.http.post(f"/v1/sessions/{session}/messages", json={"prompt": prompt})
         )
 
+    def approve(self, session: str, decisions: dict[str, bool]) -> Any:
+        return self._json(
+            self.http.post(f"/v1/sessions/{session}/approvals", json={"decisions": decisions})
+        )
+
+    def turn(self, session: str, prompt: str) -> Any:
+        """Send a prompt; ask the person about any tool calls that wait for approval."""
+        reply = self.send(session, prompt)
+        while reply.get("status") == "needs_approval":
+            reply = self.approve(session, ask(reply["approvals"]))
+        return reply
+
     def end(self, session: str) -> None:
         try:
             self.http.delete(f"/v1/sessions/{session}")
@@ -52,7 +65,7 @@ def run_once(config: SAFConfig, prompt: str) -> int:
         print(f"error: {e} (is the stack up? run `saf up`)", file=sys.stderr)
         return 1
     try:
-        reply = client.send(session, prompt)
+        reply = client.turn(session, prompt)
     except (httpx.HTTPError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -87,7 +100,7 @@ def chat(config: SAFConfig) -> int:
             if prompt in ("/exit", "/quit"):
                 return 0
             try:
-                print(f"agent> {client.send(session, prompt)['output']}")
+                print(f"agent> {client.turn(session, prompt)['output']}")
             except (httpx.HTTPError, RuntimeError) as e:
                 print(f"error: {e}", file=sys.stderr)
     finally:

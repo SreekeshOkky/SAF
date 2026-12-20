@@ -11,7 +11,7 @@ That is a complete agent. Every harness feature is a block you add to the same f
 
 SAF turns the architecture from [Building a clustered, sandboxed AI agent](https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/) into a framework, hardened with the recommendations in Anthropic's [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment) guide. It works with any model Pydantic AI supports.
 
-> **Status: alpha (Phase 1).** The `local` and `compose` profiles work today. Approvals, brokered tools and the `cluster` profile are on the [roadmap](#roadmap).
+> **Status: alpha (Phase 2).** The `local` and `compose` profiles, approvals, the brokered GitHub tool and MCP servers behind the gateway work today. The `cluster` profile is on the [roadmap](#roadmap).
 
 ## The one rule
 
@@ -98,7 +98,39 @@ uv run saf down config.yaml
 
 The stack needs Docker with Compose v2 and, unless you allow runc, [gVisor](https://gvisor.dev/docs/user_guide/install/). `saf up` writes the generated files to `.saf/` next to your config. Keys that come from environment variables are written to `.saf/secrets/` (mode 0600) for Docker to mount, and `saf down` deletes them.
 
-The [examples](examples/) folder has a minimal agent, a sales analyst that computes answers over a mounted CSV, and an agent on a local Ollama model.
+## Tools that need credentials
+
+Some tools need a key the agent must not hold. SAF runs them **in the gateway**: the agent sees each tool's name, description and result, never the credential.
+
+```yaml
+credentials:
+  anthropic: {env: ANTHROPIC_API_KEY}
+  github: {env: GITHUB_TOKEN}
+  notes: {env: NOTES_MCP_TOKEN}
+
+tools:
+  github:                                  # brokered GitHub tool
+    repos: [acme/app, acme-labs/*]         # every call is checked against these
+    allow: [issues.read, pulls.read, contents.read, issues.write]
+
+mcp:                                       # MCP servers, connected by the gateway
+  notes:
+    url: https://notes.example.com/mcp     # gets `Authorization: Bearer <notes>`
+    tools: [search, read, send]            # optional allowlist
+    trust: {private_data: true, untrusted_content: false, can_send: true}
+
+approvals:
+  ask: [github_comment, github_create_issue, notes_send]
+```
+
+- **GitHub** gives the agent `github_list_issues`, `github_get_issue`, `github_search_issues`, `github_list_pulls`, `github_get_pull`, `github_get_file`, `github_comment` and `github_create_issue`, filtered by `allow`. The gateway refuses other repositories, search qualifiers that name other repositories, and paths with `..`, and trims results.
+- **MCP servers** appear as `<server>_<tool>`. The gateway holds the connection and the token; the agent never connects to the server. Stdio servers (`command:`) are allowed only in the `local` profile, because in a stack they would run next to the gateway's keys.
+- **Approvals.** Calls to tools in `approvals.ask` (names or patterns such as `notes_*`) pause the turn until a person answers. Without an `ask` list, SAF asks before `github_comment` and `github_create_issue`. `saf chat` and `saf run` show each call with its full arguments and ask y/N. Over the client API, a turn answers `{"status": "needs_approval", "approvals": [{"id", "tool", "args"}]}`, and `POST /v1/sessions/<id>/approvals` with `{"decisions": {"<id>": true}}` resumes it. In the `compose` profile the gateway records each decision and runs an approved gateway tool once, with exactly the arguments the person saw, so a compromised agent cannot approve itself.
+- **Lethal-trifecta check.** `saf validate` warns when one agent can read private data, reads content others wrote, and can send data out without approval. See [SECURITY.md](SECURITY.md#the-lethal-trifecta).
+
+[Pydantic AI capabilities](https://ai.pydantic.dev) and the [`pydantic-ai-harness`](https://pypi.org/project/pydantic-ai-harness/) collection (`uv sync --extra harness`) go in `agent.capabilities` as usual. They run in the agent process, so in the `compose` profile they have no keys and no network except `gateway.egress.allow`. Tools that need a credential belong in the gateway instead.
+
+The [examples](examples/) folder has a minimal agent, a sales analyst that computes answers over a mounted CSV, an agent on a local Ollama model, a compose stack, and a GitHub triage agent.
 
 ## Supported models
 
@@ -203,8 +235,8 @@ Read [SECURITY.md](SECURITY.md) for the threat model and what each profile does 
 | Phase | What ships |
 | --- | --- |
 | 0 (done) | Config schema, gateway with key injection and audit log, executor, Docker and bubblewrap sandboxes, `run_python`, CLI |
-| **1 (this release)** | `compose` profile: separate hardened containers, no-network services over Unix sockets, Docker secrets, filtered Docker socket proxy, seccomp profile, egress allowlist, budgets, client API |
-| 2 | Approvals, brokered credentialed tools (GitHub first), MCP behind the gateway, lethal-trifecta check |
+| 1 (done) | `compose` profile: separate hardened containers, no-network services over Unix sockets, Docker secrets, filtered Docker socket proxy, seccomp profile, egress allowlist, budgets, client API |
+| **2 (this release)** | Approvals over the CLI and API, enforced in the gateway; brokered GitHub tool; MCP servers behind the gateway; lethal-trifecta check |
 | 3 | `cluster` profile: Redis bus, stateless gateways, executor pool, Kubernetes with gVisor |
 | 4 | Script registry (pgvector) and infrastructure knowledge graph (Neo4j) |
 

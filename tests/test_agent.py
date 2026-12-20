@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -76,7 +75,7 @@ def test_format_result():
 
 
 @requires_bwrap
-async def test_run_python_goes_through_the_executor(tmp_path):
+async def test_run_python_goes_through_the_executor(tmp_path, sock_dir):
     """The model asks for run_python; the call reaches the executor over its socket."""
     config = parse_config(
         {
@@ -96,12 +95,11 @@ async def test_run_python_goes_through_the_executor(tmp_path):
             return ModelResponse(parts=[ToolCallPart("run_python", {"code": "print(2 + 2)"})])
         return ModelResponse(parts=[TextPart(f"result: {returns[0].content}")])
 
-    sock = Path(f"/tmp/saf-test-{tmp_path.name[-8:]}.sock")
+    sock = sock_dir / "e.sock"
     executor = Executor(config)
     with ServerThread(create_app(config, executor), uds=str(sock)):
         agent = build_agent(config, tmp_path / "unused.sock", sock, model=FunctionModel(model_fn))
         result = await agent.run("add")
-    sock.unlink(missing_ok=True)
     assert "stdout:\n4" in result.output
     assert (tmp_path / "audit" / "executor.jsonl").read_text().count("job.finished") == 1
 

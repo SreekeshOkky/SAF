@@ -378,12 +378,12 @@ def test_private_addresses_are_refused(addr, public):
     assert address_is_public(addr) is public
 
 
-async def test_egress_proxy_refusals(tmp_path):
+async def test_egress_proxy_refusals(sock_dir):
     proxy = EgressProxy(
         EgressConfig(allow=["localhost", "example.com"]),
         AuditLog(AuditConfig(sink="none"), "gateway"),
     )
-    sock = tmp_path / "e.sock"
+    sock = sock_dir / "e.sock"
     server = await proxy.serve(sock)
 
     async def connect(line: str) -> str:

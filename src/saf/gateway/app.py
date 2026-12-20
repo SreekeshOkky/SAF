@@ -21,7 +21,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ..audit import AuditLog
 from ..config.models import SAFConfig
 from ..config.secrets import SecretError
-from ..providers import AUTH_HEADERS, SESSION_HEADER, Upstream, canonical_provider
+from ..providers import (
+    AUTH_HEADERS,
+    SESSION_HEADER,
+    TOOL_CALL_HEADER,
+    Upstream,
+    canonical_provider,
+)
+from .github import ToolError
+from .tools import GatewayTools, SessionState, args_digest
 from .usage import Budget, UsageMeter
 
 # Hop-by-hop headers (RFC 9110) and headers httpx recomputes.
@@ -37,6 +45,7 @@ _DROP_REQUEST_HEADERS = {
     "upgrade",
     "accept-encoding",
     SESSION_HEADER,
+    TOOL_CALL_HEADER,
     *AUTH_HEADERS,
 }
 _DROP_RESPONSE_HEADERS = {
@@ -79,13 +88,18 @@ def create_app(
     config: SAFConfig,
     keys: dict[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    state: SessionState | None = None,
+    tools: GatewayTools | None = None,
 ) -> FastAPI:
     """Build the gateway app.
 
-    ``keys`` and ``transport`` exist for tests; in normal use the keys come from
-    the config's secret references and requests go to the real upstreams.
+    ``keys``, ``transport`` and ``tools`` exist for tests; in normal use the keys
+    come from the config's secret references and requests go to the real upstreams.
+    ``state`` is shared with the client API in the ``compose`` profile.
     """
     keys = resolve_keys(config) if keys is None else keys
+    state = state or SessionState()
+    tools = tools or GatewayTools(config, keys)
     upstreams: dict[str, Upstream] = config.upstreams()
     audit = AuditLog(config.gateway.audit, "gateway", base=config.base_dir)
     client = httpx.AsyncClient(
@@ -96,9 +110,17 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        audit.write("gateway.start", providers=sorted(keys))
+        await tools.start()
+        for name, error in tools.errors.items():
+            audit.write("mcp.error", server=name, error=error)
+        audit.write(
+            "gateway.start",
+            providers=sorted(upstreams.keys() & keys.keys()),
+            tools=sorted(tools.defs),
+        )
         yield
         await client.aclose()
+        await tools.aclose()
 
     app = FastAPI(
         title="SAF gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
@@ -106,10 +128,76 @@ def create_app(
     app.state.audit = audit
     budget = Budget(config.gateway.budgets)
     app.state.budget = budget
+    app.state.sessions = state
+    app.state.tools = tools
 
     @app.get("/health")
     async def health() -> dict[str, object]:
-        return {"ok": True, "providers": sorted(keys)}
+        return {
+            "ok": True,
+            "providers": sorted(upstreams.keys() & keys.keys()),
+            "tools": len(tools.defs),
+            # Names only: the errors themselves (which can hold server URLs) are in
+            # the audit log, which the agent can't read.
+            "mcp_errors": sorted(tools.errors),
+        }
+
+    @app.get("/tools")
+    async def list_tools() -> list[dict[str, object]]:
+        return [d.public() for d in tools.defs.values()]
+
+    @app.post("/tools/{name}")
+    async def call_tool(name: str, request: Request):
+        session = request.headers.get(SESSION_HEADER, "unknown")[:64]
+        call_id = request.headers.get(TOOL_CALL_HEADER, "")[:128]
+        try:
+            body = await request.json()
+            args = body.get("args") if isinstance(body, dict) else None
+        except ValueError:
+            args = None
+        if not isinstance(args, dict):
+            return JSONResponse({"error": 'body must be {"args": {...}}'}, 400)
+        tool = tools.defs.get(name)
+        digest = args_digest(name, args)[:16]
+        if tool is None:
+            audit.write("tool.denied", tool=name, session=session, reason="unknown tool")
+            return JSONResponse({"error": f"no tool named {name}"}, 404)
+        if not state.known(session):
+            audit.write("tool.denied", tool=name, session=session, reason="unknown session")
+            return JSONResponse({"error": "unknown session"}, 403)
+        if tool.approval and state.enforce and not state.consume(session, call_id, name, args):
+            audit.write(
+                "tool.denied",
+                tool=name,
+                session=session,
+                call=call_id,
+                args_sha=digest,
+                reason="not approved",
+            )
+            return JSONResponse({"error": f"{name} needs a person's approval for this call"}, 403)
+        started = time.monotonic()
+        try:
+            text = await tools.call(name, args)
+        except ToolError as e:
+            audit.write("tool.error", tool=name, session=session, args_sha=digest, error=str(e))
+            return JSONResponse({"error": str(e)}, 422)
+        except httpx.HTTPError as e:
+            audit.write(
+                "tool.error", tool=name, session=session, args_sha=digest, error=type(e).__name__
+            )
+            return JSONResponse({"error": f"{name} failed: {type(e).__name__}"}, 502)
+        audit.write(
+            "tool.call",
+            tool=name,
+            source=tool.source,
+            session=session,
+            call=call_id,
+            args_sha=digest,
+            approved=tool.approval,
+            result_chars=len(text),
+            ms=round((time.monotonic() - started) * 1000),
+        )
+        return {"result": text}
 
     @app.api_route("/llm/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def proxy(provider: str, path: str, request: Request):
@@ -132,6 +220,15 @@ def create_app(
                 {"error": f"{request.method} /{path} is not an allowed {provider} endpoint"}, 403
             )
         session = request.headers.get(SESSION_HEADER, "unknown")[:64]
+        if not state.known(session):
+            audit.write(
+                "llm.denied",
+                id=request_id,
+                provider=provider,
+                session=session,
+                reason="unknown session",
+            )
+            return JSONResponse({"error": "unknown session"}, 403)
         refused = budget.check(session)
         if refused:
             audit.write(
