@@ -1,0 +1,51 @@
+"""``saf up`` / ``down`` / ``logs`` / ``status``: drive Docker Compose."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from ..config.models import SAFConfig
+from .compose import Rendered, project_name
+
+
+class ComposeError(RuntimeError):
+    pass
+
+
+def _compose_base(project: str, compose_file: Path) -> list[str]:
+    if shutil.which("docker") is None:
+        raise ComposeError("the docker CLI is not installed")
+    check = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True)
+    if check.returncode != 0:
+        raise ComposeError("Docker Compose v2 is required (`docker compose version` failed)")
+    return ["docker", "compose", "-p", project, "-f", str(compose_file)]
+
+
+def compose_file_for(config: SAFConfig) -> Path:
+    return (config.base_dir / ".saf" / "compose.yaml").resolve()
+
+
+def up(rendered: Rendered, config: SAFConfig, build: bool = True, wait: bool = True) -> None:
+    base = _compose_base(rendered.project, rendered.compose_file)
+    env = dict(os.environ)
+    if build and config.compose.build:
+        env.setdefault("DOCKER_BUILDKIT", "1")
+        r = subprocess.run([*base, "build", "gateway"], env=env)
+        if r.returncode != 0:
+            raise ComposeError("building the SAF image failed")
+    cmd = [*base, "up", "-d", "--remove-orphans"]
+    if wait:
+        cmd += ["--wait", "--wait-timeout", "300"]
+    r = subprocess.run(cmd, env=env)
+    if r.returncode != 0:
+        raise ComposeError("`docker compose up` failed; run `saf logs` to see why")
+
+
+def run_compose(config: SAFConfig, *args: str) -> int:
+    path = compose_file_for(config)
+    if not path.exists():
+        raise ComposeError(f"no stack found at {path}; run `saf up` first")
+    return subprocess.call([*_compose_base(project_name(config), path), *args])

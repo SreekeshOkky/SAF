@@ -181,7 +181,51 @@ class AuditConfig(_Strict):
     path: str = "./var/audit"
 
 
+class EgressConfig(_Strict):
+    """Outbound HTTPS for agent-side tools (for example ``WebFetch``), ``compose`` profile only.
+
+    The agent has no network. Its HTTP(S) client goes through a CONNECT proxy in
+    the gateway, which allows only these hosts. Sandboxes never get egress.
+    """
+
+    allow: list[str] = Field(default_factory=list)
+    """Host names, or ``*.example.com`` for any subdomain. Empty means no egress."""
+    ports: list[int] = Field(default_factory=lambda: [443])
+    allow_private: bool = False
+    """Allow hosts that resolve to private, loopback or link-local addresses. Off by default
+    so the agent cannot reach cloud metadata or your internal network."""
+
+    @field_validator("allow")
+    @classmethod
+    def _hosts(cls, v: list[str]) -> list[str]:
+        out = []
+        for host in v:
+            host = host.strip().lower().rstrip(".")
+            if not host or "/" in host or ":" in host or "*" in host.removeprefix("*."):
+                raise ValueError(f"egress.allow entry {host!r} must be a host name or *.domain")
+            out.append(host)
+        return out
+
+
+class BudgetConfig(_Strict):
+    """Hard limits enforced in the gateway, where the agent cannot skip them."""
+
+    session_tokens: int | None = None
+    """Input plus output tokens per session."""
+    session_requests: int | None = None
+    """Model calls per session."""
+    total_tokens: int | None = None
+    """Tokens across all sessions since the gateway started."""
+
+
 class GatewayConfig(_Strict):
+    port: int = 8080
+    """``compose``: the client API port, published on ``bind``."""
+    bind: str = "127.0.0.1"
+    client_token: SecretRef | None = None
+    """``compose``: if set, clients must send ``Authorization: Bearer <token>``."""
+    egress: EgressConfig = Field(default_factory=EgressConfig)
+    budgets: BudgetConfig = Field(default_factory=BudgetConfig)
     upstreams: dict[str, UpstreamOverride] = Field(default_factory=dict)
     """Extra or overridden upstreams, for example a self-hosted OpenAI-compatible server.
     For a built-in provider, only the fields given change."""
@@ -206,6 +250,25 @@ class GatewayConfig(_Strict):
         return self
 
 
+class ComposeConfig(_Strict):
+    """Settings for ``saf up`` (the ``compose`` profile)."""
+
+    project: str | None = None
+    """Docker Compose project name. Default: ``saf-<name>``."""
+    image: str = "saf-agent:local"
+    """Image for the gateway, agent, executor and Docker proxy. Built by ``saf up``."""
+    build: bool = True
+    """Build ``image`` from this SAF install. Set false to use a published image."""
+    build_ca: str | None = None
+    """A CA certificate to trust while building, for networks behind a TLS-inspecting proxy."""
+    memory: str = "512m"
+    """Memory limit for each SAF service container."""
+    pids: int = 256
+    """Process limit for each SAF service container."""
+    extra_hosts: list[str] = Field(default_factory=list)
+    """Extra ``host:ip`` entries for the gateway, for example a self-hosted model server."""
+
+
 class SAFConfig(_Strict):
     name: str = "saf-agent"
     profile: Literal["local", "compose", "cluster"] = "local"
@@ -216,6 +279,7 @@ class SAFConfig(_Strict):
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     runtime_dir: str = "./var/run"
     """Where the gateway and executor put their Unix sockets."""
+    compose: ComposeConfig = Field(default_factory=ComposeConfig)
 
     # Set by the loader; not part of the file.
     base_dir: Path = Field(default=Path("."), exclude=True)
@@ -237,10 +301,10 @@ class SAFConfig(_Strict):
     @field_validator("profile")
     @classmethod
     def _profile_ready(cls, v: str) -> str:
-        if v == "compose":
-            raise ValueError("the compose profile arrives in Phase 1; use `local` for now")
         if v == "cluster":
-            raise ValueError("the cluster profile arrives in Phase 3; use `local` for now")
+            raise ValueError(
+                "the cluster profile arrives in Phase 3; use `local` or `compose` for now"
+            )
         return v
 
     @field_validator("agent")

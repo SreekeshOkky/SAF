@@ -13,7 +13,7 @@ An agent's actions come from the model, and the model reads content you don't co
 | Model and service API keys | Held only by the gateway. The agent uses a placeholder key; the gateway strips agent auth headers and adds the real key, and only to inference endpoints, so a compromised agent cannot use it for files, fine-tuning or account APIs. |
 | Your machine | Model-written code runs only in a sandbox with no network, a read-only root, dropped capabilities, and memory, CPU, PID and time limits. gVisor is used when available. |
 | Your files | Sandboxes see only the mounts you list, read-only. Mounted folders are copied without credential files and symlinks. |
-| Docker | Only the executor talks to Docker. The agent cannot start containers. |
+| Docker | Only the executor asks for sandboxes. In the `compose` profile it goes through a proxy that allows nothing but SAF's hardened sandbox; only the proxy holds the Docker socket. The agent cannot start containers. |
 | Accountability | Every model call and every sandbox job is logged to JSONL, without keys. |
 
 ## What each profile guarantees
@@ -25,8 +25,23 @@ The gateway, executor and agent are separate processes started by `saf run` or `
 - Keys are never in the agent's or executor's environment, and the agent never reads a secret reference. Those two processes get an allowlisted environment, and every variable named in `credentials` or used as a provider's key variable is removed from it.
 - Each `runtime_dir` is locked while a session runs, so a second session on the same config is refused instead of taking over the first one's sockets.
 - Model-written code runs in a real sandbox (Docker or bubblewrap), so it cannot read your keys, your home directory, or the network.
-- **Limit:** all three processes run as your user. Code that compromised the *agent process itself* (not the sandbox) could read the gateway's memory or files your user can read. The agent process does not execute model-written code, so this needs a bug in SAF, Pydantic AI or a dependency. Use the `compose` profile (Phase 1) when that matters.
-- **Limit:** the agent process has your machine's network. Pydantic AI capabilities that fetch URLs or start MCP servers run in the agent process with that access. Phase 1 puts the agent on a network with no internet route.
+- **Limit:** all three processes run as your user. Code that compromised the *agent process itself* (not the sandbox) could read the gateway's memory or files your user can read. The agent process does not execute model-written code, so this needs a bug in SAF, Pydantic AI or a dependency. Use the `compose` profile when that matters.
+- **Limit:** the agent process has your machine's network. Pydantic AI capabilities that fetch URLs or start MCP servers run in the agent process with that access. The `compose` profile gives the agent no network.
+- **Limit:** the executor uses the Docker CLI with your Docker access, and `gateway.egress` and `gateway.client_token` have no effect. Budgets apply.
+
+### `compose` (Phase 1)
+
+`saf up` runs the gateway, agent, executor and a Docker proxy as separate containers.
+
+- **Keys:** only the gateway container mounts them, as Docker secrets. Keys from environment variables are written to `.saf/secrets/` (mode 0600, owned by the service user) because Compose cannot pass environment secrets to read-only services; `saf down` deletes them. The resolved config in `.saf/config.yaml` holds only file paths.
+- **Network:** only the gateway has a network. The agent, executor and Docker proxy have `network_mode: none` and reach each other through Unix sockets in private volumes (mode 0700). The client API is published on `127.0.0.1` by default; set `gateway.client_token` before binding it anywhere else.
+- **Egress:** the agent's HTTP clients go through a CONNECT proxy in the gateway that allows only `gateway.egress.allow` hosts and ports, refuses private, loopback, link-local and metadata addresses (unless `allow_private`), connects to the address it checked, and logs every attempt. Sandboxes never get a network.
+- **Docker:** the executor talks only to the Docker proxy. The proxy allows `_ping`, `version`, `info`, inspecting and pulling the sandbox image, creating containers that match SAF's sandbox spec exactly (image, command, non-root user, no network, `CapDrop: ALL`, read-only root, SAF seccomp profile, gVisor unless runc is allowed, limits no looser than the config's, read-only binds from the jobs folder), and starting, waiting on, killing, reading logs of and deleting the containers it created. Everything else is refused and logged. Before Docker sees a create, the proxy copies the job's files into a staging folder only it can write, opening each path with `O_NOFOLLOW`, so a compromised executor cannot use links or swapped folders to mount host paths.
+- **Services** run with a read-only root, `cap_drop: ALL`, `no-new-privileges`, the SAF seccomp profile, a private IPC namespace and memory and PID limits, as UID 10001 (the proxy runs as root with no capabilities so it can open the Docker socket). A one-shot `init` container with only `CHOWN` and `FOWNER` sets folder ownership and exits.
+- **Budgets** are counted in the gateway from the provider's own usage fields. The session id comes from the agent, so a compromised agent could spread calls across new session ids; `total_tokens` bounds that.
+- **Tested:** `tests/test_stack.py` runs escape attempts from inside a sandbox, the agent container and the executor container against a real stack.
+- **Limit:** the SAF service containers use runc, not gVisor, because gVisor does not, by default, let Unix sockets on shared volumes connect across containers. They run no model-written code.
+- **Limit:** the Docker proxy is the most trusted SAF component: a bug in it could expose the Docker daemon. It is small, has no network and is covered by its own tests.
 
 ### `subprocess` sandbox backend
 
@@ -38,9 +53,8 @@ Docker's default `runc` shares the host kernel with the sandbox, so a kernel exp
 
 ## Known gaps (planned)
 
-- Egress allowlists, budgets and approvals (Phases 1 and 2).
-- A filtered Docker socket proxy for the executor (Phase 1). Today the executor uses the Docker CLI with your Docker access.
-- A custom seccomp profile (Phase 1). Today sandboxes use Docker's default profile.
+- Approvals for risky tool calls, and brokered credentialed tools (Phase 2).
+- Budgets keyed by client identity rather than agent-chosen session ids (Phase 2).
 - TLS inspection for allowlisted egress (later). A hostname allowlist alone can be bypassed with domain fronting; SAF sandboxes have no network at all, so this applies only to agent-side web tools.
 
 ## References

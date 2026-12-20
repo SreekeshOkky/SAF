@@ -21,7 +21,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ..audit import AuditLog
 from ..config.models import SAFConfig
 from ..config.secrets import SecretError
-from ..providers import AUTH_HEADERS, Upstream, canonical_provider
+from ..providers import AUTH_HEADERS, SESSION_HEADER, Upstream, canonical_provider
+from .usage import Budget, UsageMeter
 
 # Hop-by-hop headers (RFC 9110) and headers httpx recomputes.
 _DROP_REQUEST_HEADERS = {
@@ -35,6 +36,7 @@ _DROP_REQUEST_HEADERS = {
     "transfer-encoding",
     "upgrade",
     "accept-encoding",
+    SESSION_HEADER,
     *AUTH_HEADERS,
 }
 _DROP_RESPONSE_HEADERS = {
@@ -102,6 +104,8 @@ def create_app(
         title="SAF gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.audit = audit
+    budget = Budget(config.gateway.budgets)
+    app.state.budget = budget
 
     @app.get("/health")
     async def health() -> dict[str, object]:
@@ -127,6 +131,18 @@ def create_app(
             return JSONResponse(
                 {"error": f"{request.method} /{path} is not an allowed {provider} endpoint"}, 403
             )
+        session = request.headers.get(SESSION_HEADER, "unknown")[:64]
+        refused = budget.check(session)
+        if refused:
+            audit.write(
+                "llm.denied",
+                id=request_id,
+                provider=provider,
+                session=session,
+                reason="budget",
+                detail=refused,
+            )
+            return JSONResponse({"error": {"type": "saf_budget_exceeded", "message": refused}}, 429)
         key = keys.get(provider)
         if upstream.requires_key and not key:
             audit.write("llm.denied", id=request_id, provider=provider, reason="no credential")
@@ -163,12 +179,16 @@ def create_app(
 
         async def relay() -> AsyncIterator[bytes]:
             sent = 0
+            meter = UsageMeter()
             try:
                 async for chunk in response.aiter_bytes():  # decoded; content-encoding is dropped
                     sent += len(chunk)
+                    meter.feed(chunk)
                     yield chunk
             finally:
                 await response.aclose()
+                tokens_in, tokens_out = meter.finish()
+                budget.add(session, tokens_in + tokens_out)
                 audit.write(
                     "llm.request",
                     id=request_id,
@@ -176,6 +196,9 @@ def create_app(
                     method=request.method,
                     path="/" + path,
                     status=response.status_code,
+                    session=session,
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
                     request_bytes=len(body),
                     response_bytes=sent,
                     ms=round((time.monotonic() - started) * 1000),

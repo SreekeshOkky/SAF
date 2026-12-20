@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
 from ..config.models import SandboxConfig
 from .base import RunResult, StagedMount, run_process
+from .spec import seccomp_profile
 
 
 class SandboxUnavailable(RuntimeError):
@@ -38,6 +41,24 @@ async def docker_runtimes(docker: str = "docker") -> list[str]:
         return []
 
 
+def choose_runtime(config: SandboxConfig, runtimes: list[str], profile: str) -> str:
+    """Pick runsc or runc from what the daemon offers and what the config allows."""
+    wanted = config.runtime
+    if wanted == "runsc" and "runsc" not in runtimes:
+        raise SandboxUnavailable(
+            "sandbox.runtime is runsc but Docker has no runsc runtime; install gVisor "
+            "(https://gvisor.dev/docs/user_guide/install/) or set runtime: auto"
+        )
+    if wanted == "auto":
+        wanted = "runsc" if "runsc" in runtimes else "runc"
+    if wanted == "runc" and profile != "local" and not config.allow_runc:
+        raise SandboxUnavailable(
+            f"gVisor is required in the {profile} profile; install it or set "
+            "sandbox.allow_runc: true"
+        )
+    return wanted
+
+
 class DockerBackend:
     name = "docker"
 
@@ -46,25 +67,18 @@ class DockerBackend:
         self.profile = profile
         self.docker = docker
         self.runtime: str | None = None  # resolved in prepare()
+        self._seccomp_path: str | None = None
 
     async def prepare(self) -> None:
         if shutil.which(self.docker) is None:
             raise SandboxUnavailable("the docker CLI is not installed")
         runtimes = await docker_runtimes(self.docker)
-        wanted = self.config.runtime
-        if wanted == "runsc" and "runsc" not in runtimes:
-            raise SandboxUnavailable(
-                "sandbox.runtime is runsc but Docker has no runsc runtime; install gVisor "
-                "(https://gvisor.dev/docs/user_guide/install/) or set runtime: auto"
-            )
-        if wanted == "auto":
-            wanted = "runsc" if "runsc" in runtimes else "runc"
-        if wanted == "runc" and self.profile != "local" and not self.config.allow_runc:
-            raise SandboxUnavailable(
-                f"gVisor is required in the {self.profile} profile; install it or set "
-                "sandbox.allow_runc: true"
-            )
-        self.runtime = wanted
+        self.runtime = choose_runtime(self.config, runtimes, self.profile)
+        fd, path = tempfile.mkstemp(prefix="saf-seccomp-", suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            f.write(seccomp_profile())
+        os.chmod(path, 0o644)
+        self._seccomp_path = path
 
         code, _ = await _capture(self.docker, "image", "inspect", self.config.image)
         if code != 0:
@@ -86,6 +100,7 @@ class DockerBackend:
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            *(["--security-opt", f"seccomp={self._seccomp_path}"] if self._seccomp_path else []),
             "--read-only",
             "--tmpfs",
             f"/tmp:rw,noexec,nosuid,nodev,size={lim.tmp}",

@@ -1,0 +1,94 @@
+"""Talk to a running ``compose`` stack through the gateway's client API."""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+import httpx
+
+from .config.models import SAFConfig
+
+
+class StackClient:
+    def __init__(self, config: SAFConfig, timeout: float = 900.0):
+        host = config.gateway.bind
+        if host in ("0.0.0.0", "::", ""):
+            host = "127.0.0.1"
+        token = config.gateway.client_token.resolve() if config.gateway.client_token else None
+        headers = {"authorization": f"Bearer {token}"} if token else {}
+        self.url = f"http://{host}:{config.gateway.port}"
+        self.http = httpx.Client(base_url=self.url, headers=headers, timeout=timeout)
+
+    def _json(self, response: httpx.Response) -> Any:
+        try:
+            data = response.json()
+        except ValueError:
+            data = {"error": response.text}
+        if response.status_code >= 400:
+            raise RuntimeError(data.get("error", data) if isinstance(data, dict) else data)
+        return data
+
+    def new_session(self) -> str:
+        return self._json(self.http.post("/v1/sessions"))["session_id"]
+
+    def send(self, session: str, prompt: str) -> Any:
+        return self._json(
+            self.http.post(f"/v1/sessions/{session}/messages", json={"prompt": prompt})
+        )
+
+    def end(self, session: str) -> None:
+        try:
+            self.http.delete(f"/v1/sessions/{session}")
+        except httpx.HTTPError:
+            pass
+
+
+def run_once(config: SAFConfig, prompt: str) -> int:
+    client = StackClient(config)
+    try:
+        session = client.new_session()
+    except (httpx.HTTPError, RuntimeError) as e:
+        print(f"error: {e} (is the stack up? run `saf up`)", file=sys.stderr)
+        return 1
+    try:
+        reply = client.send(session, prompt)
+    except (httpx.HTTPError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        client.end(session)
+    print(reply["output"])
+    return 0
+
+
+def chat(config: SAFConfig) -> int:
+    client = StackClient(config)
+    try:
+        session = client.new_session()
+    except (httpx.HTTPError, RuntimeError) as e:
+        print(
+            f"error: cannot reach {client.url}: {e} (is the stack up? run `saf up`)",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"SAF chat with {config.model_name} via {client.url}. Type /exit to leave.", file=sys.stderr
+    )
+    try:
+        while True:
+            try:
+                prompt = input("you> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print(file=sys.stderr)
+                return 0
+            if not prompt:
+                continue
+            if prompt in ("/exit", "/quit"):
+                return 0
+            try:
+                print(f"agent> {client.send(session, prompt)['output']}")
+            except (httpx.HTTPError, RuntimeError) as e:
+                print(f"error: {e}", file=sys.stderr)
+    finally:
+        client.end(session)

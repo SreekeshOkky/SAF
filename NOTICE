@@ -1,0 +1,11 @@
+SAF: Sandboxed Agent Framework
+Copyright (c) the SAF contributors. Licensed under the MIT License (see LICENSE).
+
+This product includes src/saf/deploy/moby-seccomp-default.json, the default
+Docker seccomp profile from https://github.com/moby/profiles
+(seccomp/default.json), Copyright Docker, Inc. and the Moby contributors,
+licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+SAF loads that file unchanged and removes further system calls from its
+allow rules at run time (see SECCOMP_EXTRA_DENY in src/saf/sandbox/spec.py).

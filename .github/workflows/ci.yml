@@ -26,3 +26,23 @@ jobs:
       - run: uv sync
       - run: uvx ruff check src tests
       - run: uv run pytest -q -rs
+
+  stack:
+    # Brings up the compose stack with `saf up` and runs the escape tests in it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install gVisor
+        run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update && sudo apt-get install -y runsc
+          sudo runsc install
+          sudo systemctl restart docker
+      - name: Pull sandbox image
+        run: docker pull python:3.12-slim
+      - run: uv sync
+      - run: uv run pytest tests/test_stack.py -q -rs

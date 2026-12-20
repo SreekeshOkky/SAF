@@ -223,7 +223,13 @@ async def run_process(
     )
 
 
-def make_backend(config: SandboxConfig, profile: str = "local") -> SandboxBackend:
+def make_backend(
+    config: SandboxConfig, profile: str = "local", docker_socket: str | None = None
+) -> SandboxBackend:
+    if config.backend == "docker" and docker_socket:
+        from .engine import DockerEngineBackend
+
+        return DockerEngineBackend(config, docker_socket, profile=profile)
     if config.backend == "docker":
         from .docker import DockerBackend
 

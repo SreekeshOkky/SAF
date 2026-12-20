@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from ..providers import UNSUPPORTED_PROVIDERS, provider_of
 from .models import SAFConfig
-from .secrets import find_literal_secrets
+from .secrets import SecretRef, find_literal_secrets
 
 
 class ConfigError(Exception):
@@ -32,7 +32,12 @@ def _format_validation_error(err: ValidationError) -> str:
     return "\n".join(lines)
 
 
-def parse_config(data: Any, base_dir: Path | None = None, check_credentials: bool = True) -> Report:
+def parse_config(
+    data: Any,
+    base_dir: Path | None = None,
+    check_credentials: bool = True,
+    check_mounts: bool = True,
+) -> Report:
     if not isinstance(data, dict):
         raise ConfigError("config must be a mapping with at least an `agent:` block")
 
@@ -48,6 +53,7 @@ def parse_config(data: Any, base_dir: Path | None = None, check_credentials: boo
     except ValidationError as e:
         raise ConfigError("invalid config:\n" + _format_validation_error(e)) from e
     config.base_dir = (base_dir or Path.cwd()).resolve()
+    _anchor_secret_files(config)
 
     try:
         provider = provider_of(config.model_name)
@@ -71,6 +77,18 @@ def parse_config(data: Any, base_dir: Path | None = None, check_credentials: boo
         raise ConfigError("invalid agent spec:\n" + _format_validation_error(e)) from e
 
     report = Report(config=config)
+    if config.profile == "compose":
+        if config.sandbox is not None and config.sandbox.backend != "docker":
+            raise ConfigError(
+                "the compose profile runs sandboxes with Docker; set sandbox.backend: docker"
+            )
+    elif config.gateway.egress.allow:
+        report.warnings.append(
+            "gateway.egress.allow is enforced only in the compose profile; in the local profile "
+            "the agent process uses your machine's network"
+        )
+    if config.gateway.client_token is not None and config.profile != "compose":
+        report.warnings.append("gateway.client_token is used only by the compose profile's API")
     upstream = config.upstreams()[config.provider]
     cred = config.credential_for(config.provider)
     if upstream.requires_key and cred is None:
@@ -83,7 +101,7 @@ def parse_config(data: Any, base_dir: Path | None = None, check_credentials: boo
             "the gateway will fail to start until it is"
         )
 
-    if config.needs_executor and config.sandbox:
+    if check_mounts and config.needs_executor and config.sandbox:
         missing = [
             str(config.resolve_path(m.src))
             for m in config.sandbox.mounts
@@ -102,7 +120,22 @@ def parse_config(data: Any, base_dir: Path | None = None, check_credentials: boo
     return report
 
 
-def load_config(path: str | Path, check_credentials: bool = True) -> Report:
+def _anchor_secret_files(config: SAFConfig) -> None:
+    """Make ``{file: ...}`` secrets relative to the config's folder, like every other path,
+    so they name the same file whatever folder ``saf`` runs from."""
+
+    def anchor(ref: SecretRef | None) -> SecretRef | None:
+        if ref is None or ref.file is None:
+            return ref
+        return ref.model_copy(update={"file": str(config.resolve_path(ref.file))})
+
+    config.credentials = {k: anchor(v) for k, v in config.credentials.items()}
+    config.gateway.client_token = anchor(config.gateway.client_token)
+
+
+def load_config(
+    path: str | Path, check_credentials: bool = True, check_mounts: bool = True
+) -> Report:
     path = Path(path)
     try:
         text = path.read_text()
@@ -112,4 +145,9 @@ def load_config(path: str | Path, check_credentials: bool = True) -> Report:
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
         raise ConfigError(f"{path} is not valid YAML: {e}") from e
-    return parse_config(data, base_dir=path.resolve().parent, check_credentials=check_credentials)
+    return parse_config(
+        data,
+        base_dir=path.resolve().parent,
+        check_credentials=check_credentials,
+        check_mounts=check_mounts,
+    )

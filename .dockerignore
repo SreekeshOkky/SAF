@@ -1,0 +1,16 @@
+.git
+.venv
+**/__pycache__
+**/.saf
+**/var
+.pytest_cache
+.ruff_cache
+dist
+build
+# Never send local secrets to the build (the Dockerfile copies only src/ and
+# package metadata, but keep them out of the context too).
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/secrets
