@@ -227,6 +227,35 @@ def up(
 
 
 @app.command()
+def k8s(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    out: Path | None = typer.Option(None, help="Folder to write to. Default: .saf/k8s"),
+    keys: bool = typer.Option(True, help="Put your model keys into secrets.yaml."),
+):
+    """Write Kubernetes manifests for the cluster profile (apply them with kubectl)."""
+    import yaml
+
+    from .deploy.kubernetes import render_kubernetes
+
+    config = _load(path, check_credentials=False)
+    try:
+        r = render_kubernetes(config, yaml.safe_load(path.read_text()), out, keys=keys)
+    except ValueError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"wrote {r.manifests}\nwrote {r.secrets} (secrets; keep it private)")
+    if r.key_commands:
+        typer.secho(
+            "secrets.yaml leaves these out; add them to the saf-gateway Secret:", fg="yellow"
+        )
+        for line in r.key_commands:
+            typer.echo(f"  {line}")
+    ns = config.kubernetes.namespace
+    typer.echo(f"Next: kubectl apply -f {r.manifests} && kubectl apply -f {r.secrets}")
+    typer.echo(f"Then: kubectl -n {ns} port-forward svc/saf-gateway 8080")
+
+
+@app.command()
 def down(
     path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
     volumes: bool = typer.Option(True, help="Remove the socket volumes too."),
@@ -396,14 +425,22 @@ def cluster_agent_cmd(
 @app.command("executor-worker", hidden=True)
 def executor_worker_cmd(
     path: Path,
-    docker_socket: str = typer.Option(...),
     jobs_dir: str = typer.Option(...),
+    docker_socket: str | None = typer.Option(None),
+    kubernetes_namespace: str | None = typer.Option(None),
+    runtime_class: str = typer.Option("gvisor"),
     concurrency: int = typer.Option(2),
 ):
     from .cluster.serve import serve_executor_worker
 
+    if (docker_socket is None) == (kubernetes_namespace is None):
+        raise typer.BadParameter("give --docker-socket or --kubernetes-namespace")
     config = _load(path, check_credentials=False)
-    asyncio.run(serve_executor_worker(config, docker_socket, jobs_dir, concurrency))
+    asyncio.run(
+        serve_executor_worker(
+            config, docker_socket, jobs_dir, concurrency, kubernetes_namespace, runtime_class
+        )
+    )
 
 
 @app.command("probe", hidden=True)

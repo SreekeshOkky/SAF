@@ -408,6 +408,29 @@ class ClusterConfig(_Strict):
     handed to another executor."""
 
 
+class KubernetesConfig(_Strict):
+    """Settings for ``saf k8s``, which writes manifests for the ``cluster`` profile."""
+
+    image: str | None = None
+    """The SAF image your cluster pulls, for example ``ghcr.io/you/saf-agent:0.3.0``."""
+    namespace: str = "saf"
+    sandbox_namespace: str = "saf-sandbox"
+    """Sandbox pods run here, under a deny-all network policy and an admission policy."""
+    runtime_class: str = "gvisor"
+    create_runtime_class: bool = True
+    """Write the RuntimeClass too. Turn off where the platform has one (GKE Sandbox)."""
+    runtime_handler: str = "runsc"
+    services_use_runtime_class: bool = True
+    """Run the gateway, agent and executor pods under gVisor as well."""
+    api_server_cidr: str | None = None
+    """The API server's address range, so the executors' egress can be limited to it.
+    Without it they may connect to any address on ports 443 and 6443."""
+    redis: bool = True
+    """Run Redis in the namespace. Turn off and set ``bus.url`` to use your own."""
+    memory: str = "512Mi"
+    """Memory limit for each SAF pod."""
+
+
 class SAFConfig(_Strict):
     name: str = "saf-agent"
     profile: Literal["local", "compose", "cluster"] = "local"
@@ -423,6 +446,7 @@ class SAFConfig(_Strict):
     compose: ComposeConfig = Field(default_factory=ComposeConfig)
     bus: BusConfig = Field(default_factory=BusConfig)
     cluster: ClusterConfig = Field(default_factory=ClusterConfig)
+    kubernetes: KubernetesConfig = Field(default_factory=KubernetesConfig)
 
     # Set by the loader; not part of the file.
     base_dir: Path = Field(default=Path("."), exclude=True)

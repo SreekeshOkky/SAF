@@ -19,8 +19,12 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Install bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install bubblewrap and Redis
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap redis-server
+      - name: Get a Kubernetes API server for the manifest tests
+        run: |
+          curl -fsSL https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v1.32.0/envtest-v1.32.0-linux-amd64.tar.gz | tar xz -C /tmp
+          echo "SAF_K8S_ASSETS=/tmp/controller-tools/envtest" >> "$GITHUB_ENV"
       - name: Pull sandbox image
         run: docker pull python:3.12-slim
       - run: uv sync
@@ -28,7 +32,7 @@ jobs:
       - run: uv run pytest -q -rs
 
   stack:
-    # Brings up the compose stack with `saf up` and runs the escape tests in it.
+    # Brings up the compose and cluster stacks with `saf up` and runs the escape tests in them.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,4 +49,4 @@ jobs:
       - name: Pull sandbox image
         run: docker pull python:3.12-slim
       - run: uv sync
-      - run: uv run pytest tests/test_stack.py -q -rs
+      - run: uv run pytest tests/test_stack.py tests/test_cluster_stack.py -q -rs

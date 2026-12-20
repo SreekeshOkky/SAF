@@ -13,7 +13,7 @@ An agent's actions come from the model, and the model reads content you don't co
 | Model and service API keys | Held only by the gateway. The agent uses a placeholder key; the gateway strips agent auth headers and adds the real key, and only to inference endpoints, so a compromised agent cannot use it for files, fine-tuning or account APIs. |
 | Your machine | Model-written code runs only in a sandbox with no network, a read-only root, dropped capabilities, and memory, CPU, PID and time limits. gVisor is used when available. |
 | Your files | Sandboxes see only the mounts you list, read-only. Mounted folders are copied without credential files and symlinks. |
-| Docker | Only the executor asks for sandboxes. In the `compose` profile it goes through a proxy that allows nothing but SAF's hardened sandbox; only the proxy holds the Docker socket. The agent cannot start containers. |
+| Docker | Only the executor asks for sandboxes. In the `compose` and `cluster` profiles it goes through a proxy that allows nothing but SAF's hardened sandbox; only the proxy holds the Docker socket. On Kubernetes an admission policy plays that part. The agent cannot start containers. |
 | Accountability | Every model call and every sandbox job is logged to JSONL, without keys. |
 
 ## What each profile guarantees
@@ -44,6 +44,22 @@ The gateway, executor and agent are separate processes started by `saf run` or `
 - **Limit:** the SAF service containers use runc, not gVisor, because gVisor does not, by default, let Unix sockets on shared volumes connect across containers. They run no model-written code.
 - **Limit:** the Docker proxy is the most trusted SAF component: a bug in it could expose the Docker daemon. It is small, has no network and is covered by its own tests.
 
+### `cluster` (Phase 3)
+
+Several gateways, agents and executors share one Redis; see [docs/cluster.md](docs/cluster.md).
+
+- **Keys** stay in the gateways, as with `compose`. Agents and executors never get them.
+- **Networks:** agents share a network only with the gateways, and executors only with Redis. With `saf up` these are internal Docker networks; on Kubernetes, NetworkPolicies that deny by default. Only gateways reach the internet. Sandboxes have no network.
+- **Node token:** every call from an agent to a gateway's internal API, and every use of the egress proxy, needs the node token. Gateways refuse session ids that clients didn't create.
+- **Redis** has its default user off. The gateways' user is limited to `saf:*` keys without dangerous commands. The executors' user can only read jobs from the stream and push results: it cannot read sessions, history, approvals or budgets, or run admin commands. Agents have no Redis credentials and no route to Redis.
+- **Approvals** are stored in Redis and checked with atomic scripts, so a call approved once runs once, on whichever gateway. Approvals for `run_python` are checked by the gateway against the exact code before the job is queued, so a compromised agent cannot run unapproved code.
+- **Jobs** are delivered at least once. A job can run twice if its executor dies after running it and before replying, so don't rely on `run_python` side effects being exactly once.
+- **On Kubernetes**, only the executors' service account has a token, and it may only create, read and delete pods and create ConfigMaps in the sandbox namespace. A ValidatingAdmissionPolicy bound to that namespace refuses any pod that isn't exactly a SAF sandbox (gVisor, no token, non-root, read-only root, no capabilities, no host namespaces, no secrets, no ports, a memory limit and a deadline), whoever creates it. Both namespaces enforce the `restricted` Pod Security Standard.
+- **Tested:** `tests/test_cluster_stack.py` runs escape and failover tests against a cluster started with `saf up`, and `tests/test_kubernetes.py` checks the RBAC rules and the admission policy against a real API server.
+- **Limit:** with `saf up` all nodes run on one Docker host behind one Docker proxy, so it spreads load and survives node crashes but not host failure.
+- **Limit:** on Kubernetes the executors may reach any address on ports 443 and 6443 unless you set `kubernetes.api_server_cidr`.
+- **Limit:** network policies need a CNI that enforces them.
+
 ### `subprocess` sandbox backend
 
 Uses bubblewrap namespaces and rlimits, and needs bubblewrap 0.9 or newer so `/tmp` can be size-capped. It shares the host kernel, has no PID-count limit, and its `/tmp` is not `noexec`. Prefer the Docker backend, ideally with gVisor, for anything beyond local development. `allow_unsandboxed: true` turns the sandbox off and exists only for tests.
@@ -68,7 +84,7 @@ A tool that needs approval does not count as a way out. To clear the warning, re
 
 ## Known gaps (planned)
 
-- Approvals for `run_python` enforced outside the agent process (later).
+- Approvals for `run_python` enforced outside the agent process in the `compose` profile (the `cluster` profile does this already).
 - Stdio MCP servers in their own container, so they can run in the `compose` profile (later).
 - TLS inspection for allowlisted egress (later). A hostname allowlist alone can be bypassed with domain fronting; SAF sandboxes have no network at all, so this applies only to agent-side web tools.
 

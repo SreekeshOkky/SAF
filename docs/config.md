@@ -14,7 +14,7 @@ A label for logs. Default `saf-agent`.
 
 ## `profile`
 
-`local` (default) runs the gateway, executor and agent as processes on your machine. `compose` runs them as hardened containers with `saf up` and needs `sandbox.backend: docker` (the default). `cluster` arrives in Phase 3.
+`local` (default) runs the gateway, executor and agent as processes on your machine. `compose` runs them as hardened containers with `saf up` and needs `sandbox.backend: docker` (the default). `cluster` runs several of each around Redis, on one host with `saf up` or on Kubernetes with `saf k8s`; see [cluster.md](cluster.md).
 
 ## `credentials`
 
@@ -147,6 +147,45 @@ Settings for `saf up`. All optional.
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
 
 `saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs and secrets to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
+
+## `cluster`
+
+Replica counts and settings for the `cluster` profile (see [cluster.md](cluster.md)).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `gateways` | `2` | Gateway nodes. With `saf up`, node *n* publishes the client API on `gateway.port + n - 1`. |
+| `agents` | `2` | Agent nodes. |
+| `executors` | `2` | Executor nodes. |
+| `node_token` | generated | A secret reference shared by gateways and agents. `saf up` and `saf k8s` generate one if you leave it out. |
+| `job_grace` | `30` | Seconds past the sandbox time limit before another executor takes over a job. |
+
+## `bus`
+
+Redis for the `cluster` profile. Leave it out: `saf up` and `saf k8s` run Redis with generated ACL users.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `url` | none | A secret reference to `redis://user:password@host:6379/0` for the gateways, for your own Redis (with `kubernetes.redis: false`). |
+| `executor_url` | `url` | The executors' URL. Give them an ACL user that can reach only the job keys. |
+| `prefix` | `saf` | Key prefix. |
+
+## `kubernetes`
+
+Settings for `saf k8s`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `image` | required | The SAF image your cluster pulls. Build it from the repo's `Dockerfile`. |
+| `namespace` | `saf` | Namespace for the SAF pods. |
+| `sandbox_namespace` | `saf-sandbox` | Namespace for sandbox pods. |
+| `runtime_class` | `gvisor` | The RuntimeClass sandbox pods must use. |
+| `create_runtime_class` | `true` | Write the RuntimeClass. Turn off where the platform has one (GKE Sandbox). |
+| `runtime_handler` | `runsc` | The RuntimeClass handler. |
+| `services_use_runtime_class` | `true` | Run the gateway, agent and executor pods under gVisor too. |
+| `api_server_cidr` | none | The API server's address range, to limit the executors' egress to it. |
+| `redis` | `true` | Run Redis in the namespace. |
+| `memory` | `512Mi` | Memory limit for each SAF pod. |
 
 ## `runtime_dir`
 

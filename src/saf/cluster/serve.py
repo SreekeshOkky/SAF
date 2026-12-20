@@ -100,13 +100,30 @@ def serve_agent_node(
 
 
 async def serve_executor_worker(
-    config: SAFConfig, docker_socket: str, jobs_dir: str, concurrency: int = 2
+    config: SAFConfig,
+    docker_socket: str | None,
+    jobs_dir: str,
+    concurrency: int = 2,
+    kubernetes_namespace: str | None = None,
+    runtime_class: str = "gvisor",
 ) -> None:
     from ..executor import Executor
     from ..executor.app import Job
 
+    assert config.sandbox is not None
     redis = _redis(config.bus.executor_url or config.bus.url)
-    executor = Executor(config, docker_socket=docker_socket, jobs_dir=jobs_dir)
+    backend = None
+    if kubernetes_namespace:
+        from ..sandbox.kubernetes import KubernetesBackend
+
+        backend = KubernetesBackend(config.sandbox, kubernetes_namespace, runtime_class)
+    executor = Executor(
+        config,
+        backend=backend,
+        docker_socket=docker_socket,
+        jobs_dir=jobs_dir,
+        concurrency=concurrency,
+    )
     await executor.prepare()
 
     node = socket.gethostname()
@@ -117,7 +134,6 @@ async def serve_executor_worker(
         )
         return await executor.run(Job(code=job["code"], session_id=job.get("session_id")))
 
-    assert config.sandbox is not None
     worker = Worker(
         redis,
         run,
