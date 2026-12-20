@@ -46,13 +46,22 @@ def _make_readable(root: Path) -> None:
 
 class Executor:
     def __init__(
-        self, config: SAFConfig, backend: SandboxBackend | None = None, concurrency: int = 4
+        self,
+        config: SAFConfig,
+        backend: SandboxBackend | None = None,
+        concurrency: int = 4,
+        docker_socket: str | None = None,
+        jobs_dir: str | None = None,
     ):
         if config.sandbox is None:
             raise ValueError("the executor needs a `sandbox:` block in the config")
         self.config = config
         self.sandbox = config.sandbox
-        self.backend = backend or make_backend(config.sandbox, profile=config.profile)
+        self.backend = backend or make_backend(
+            config.sandbox, profile=config.profile, docker_socket=docker_socket
+        )
+        # In the compose profile jobs must live in a host folder that Docker can bind.
+        self.jobs_dir = jobs_dir
         self.audit = AuditLog(config.gateway.audit, "executor", base=config.base_dir)
         self._slots = asyncio.Semaphore(concurrency)
 
@@ -62,7 +71,7 @@ class Executor:
 
     async def run(self, job: Job) -> dict[str, object]:
         async with self._slots:
-            work = Path(tempfile.mkdtemp(prefix="saf-job-"))
+            work = Path(tempfile.mkdtemp(prefix="saf-job-", dir=self.jobs_dir))
             try:
                 script_dir = work / "sandbox"
                 script_dir.mkdir()

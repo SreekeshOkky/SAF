@@ -1,6 +1,7 @@
 """A tiny stand-in for the Anthropic Messages API, for end-to-end tests.
 
-First call: asks to run ``run_python`` with ``code``. Second call: echoes the
+First call: asks to run ``run_python`` with ``code`` (or, when the prompt
+starts with ``RUN:``, with the rest of the prompt). Second call: echoes the
 tool result back as text. Records the headers of every request it receives.
 Supports both plain JSON and server-sent-event streaming replies.
 """
@@ -44,6 +45,9 @@ def _reply(body: dict, code: str, n: int) -> dict:
         "usage": {"input_tokens": 10, "output_tokens": 5},
     }
     tool_names = [t["name"] for t in body.get("tools", [])]
+    prompt = _first_text(body["messages"][-1])
+    if prompt.startswith("RUN:"):
+        code = prompt[4:].lstrip("\n")
     if not tool_results and "run_python" in tool_names:
         return {
             **base,
@@ -60,6 +64,14 @@ def _reply(body: dict, code: str, n: int) -> dict:
     else:
         text = "hello from the fake model"
     return {**base, "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}
+
+
+def _first_text(message: dict) -> str:
+    content = message["content"]
+    if isinstance(content, str):
+        return content
+    texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+    return texts[0] if texts else ""
 
 
 def _sse(message: dict):

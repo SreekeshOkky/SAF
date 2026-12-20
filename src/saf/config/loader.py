@@ -71,6 +71,18 @@ def parse_config(data: Any, base_dir: Path | None = None, check_credentials: boo
         raise ConfigError("invalid agent spec:\n" + _format_validation_error(e)) from e
 
     report = Report(config=config)
+    if config.profile == "compose":
+        if config.sandbox is not None and config.sandbox.backend != "docker":
+            raise ConfigError(
+                "the compose profile runs sandboxes with Docker; set sandbox.backend: docker"
+            )
+    elif config.gateway.egress.allow:
+        report.warnings.append(
+            "gateway.egress.allow is enforced only in the compose profile; in the local profile "
+            "the agent process uses your machine's network"
+        )
+    if config.gateway.client_token is not None and config.profile != "compose":
+        report.warnings.append("gateway.client_token is used only by the compose profile's API")
     upstream = config.upstreams()[config.provider]
     cred = config.credential_for(config.provider)
     if upstream.requires_key and cred is None:

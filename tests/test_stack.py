@@ -1,0 +1,489 @@
+"""Escape tests for the compose profile, run against a real `saf up` stack.
+
+Each test plays an attacker who already controls one part of the stack:
+code inside a sandbox, the agent container, or the executor container. It
+checks that the next boundary holds. The model is a local fake that runs
+whatever code the prompt carries (prompts starting ``RUN:``).
+
+Needs Docker with gVisor (``runsc``) and takes a few minutes the first time,
+while `saf up` builds the image. Skipped otherwise.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import time
+
+import httpx
+import pytest
+
+from .conftest import ServerThread, docker_available, free_port
+from .fake_anthropic import create_fake_anthropic
+
+
+def _runsc_available() -> bool:
+    if not docker_available():
+        return False
+    out = subprocess.run(
+        ["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True, text=True
+    )
+    return "runsc" in out.stdout
+
+
+pytestmark = [
+    pytest.mark.stack,
+    pytest.mark.skipif(not _runsc_available(), reason="needs Docker with gVisor (runsc)"),
+]
+
+TOKEN = "stack-test-client-token"
+KEY = "sk-stack-test-upstream-key"
+
+
+def _saf(*args: str, cwd, timeout: float = 900) -> subprocess.CompletedProcess:
+    env = {**os.environ, "ANTHROPIC_API_KEY": KEY, "SAF_CLIENT_TOKEN": TOKEN}
+    return subprocess.run(
+        [sys.executable, "-m", "saf.cli", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+class Stack:
+    def __init__(self, root, port: int, project: str):
+        self.root, self.port, self.project = root, port, project
+        self.http = httpx.Client(
+            base_url=f"http://127.0.0.1:{port}",
+            headers={"authorization": f"Bearer {TOKEN}"},
+            timeout=300,
+        )
+
+    def container(self, service: str) -> str:
+        return f"{self.project}-{service}-1"
+
+    def exec(self, service: str, code: str) -> subprocess.CompletedProcess:
+        """Run Python inside a service container, as that service's user."""
+        return subprocess.run(
+            ["docker", "exec", "-i", self.container(service), "python", "-"],
+            input=textwrap.dedent(code),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def ask(self, prompt: str) -> httpx.Response:
+        session = self.http.post("/v1/sessions").json()["session_id"]
+        try:
+            return self.http.post(f"/v1/sessions/{session}/messages", json={"prompt": prompt})
+        finally:
+            self.http.delete(f"/v1/sessions/{session}")
+
+    def sandbox(self, code: str) -> str:
+        """Run ``code`` in a sandbox through the whole stack; return the tool's report."""
+        r = self.ask("RUN:\n" + textwrap.dedent(code))
+        assert r.status_code == 200, r.text
+        return r.json()["output"]
+
+
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory):
+    root = tmp_path_factory.mktemp("stack")
+    upstream = free_port()
+    port = free_port()
+    project = f"saf-test-{os.getpid()}"
+    (root / "config.yaml").write_text(
+        textwrap.dedent(
+            f"""\
+            name: escape-test
+            profile: compose
+            agent:
+              model: anthropic:claude-sonnet-5-5
+            sandbox:
+              limits: {{memory: 128m, pids: 64, tmp: 8m, timeout: 8, output: 4096}}
+            gateway:
+              port: {port}
+              client_token: {{env: SAF_CLIENT_TOKEN}}
+              upstreams:
+                anthropic: {{url: "http://host.docker.internal:{upstream}"}}
+              egress:
+                allow: [example.com]
+              budgets: {{session_requests: 6}}
+            compose:
+              project: {project}
+              extra_hosts: ["host.docker.internal:host-gateway"]
+            """
+        )
+    )
+    fake = create_fake_anthropic()
+    with ServerThread(fake, host="0.0.0.0", port=upstream):
+        up = _saf("up", "config.yaml", cwd=root)
+        assert up.returncode == 0, up.stdout[-3000:] + up.stderr[-3000:]
+        try:
+            s = Stack(root, port, project)
+            s.fake = fake
+            yield s
+        finally:
+            _saf("down", "config.yaml", cwd=root, timeout=300)
+
+
+# ---- code inside a sandbox ------------------------------------------------
+
+
+def test_sandbox_runs_under_gvisor_with_the_stack(stack):
+    out = stack.sandbox("print('hello', 6 * 7)")
+    assert "exit code: 0" in out and "hello 42" in out
+    health = stack.exec(
+        "executor",
+        """
+        import httpx
+        t = httpx.HTTPTransport(uds="/run/saf/exec/executor.sock")
+        print(httpx.Client(transport=t, base_url="http://x").get("/health").json()["runtime"])
+        """,
+    )
+    assert health.stdout.strip() == "runsc", health.stderr
+
+
+def test_sandbox_has_no_network(stack):
+    out = stack.sandbox(
+        """
+        import socket
+        for host, port in [("1.1.1.1", 53), ("host.docker.internal", 80), ("example.com", 443)]:
+            try:
+                socket.create_connection((host, port), timeout=3)
+                print("CONNECTED", host)
+            except OSError as e:
+                print("blocked", host, type(e).__name__)
+        """
+    )
+    assert "CONNECTED" not in out
+    assert out.count("blocked") == 3
+
+
+def test_sandbox_sees_no_keys_sockets_or_secrets(stack):
+    out = stack.sandbox(
+        f"""
+        import os
+        print("env-has-key", any({KEY!r} in v for v in os.environ.values()))
+        for p in ["/run/secrets", "/run/saf", "/var/run/docker.sock", "/etc/saf"]:
+            print(p, os.path.exists(p))
+        """
+    )
+    assert "env-has-key False" in out
+    for p in ["/run/secrets", "/run/saf", "/var/run/docker.sock", "/etc/saf"]:
+        assert f"{p} False" in out
+
+
+def test_sandbox_root_is_read_only_and_tmp_is_noexec_and_capped(stack):
+    out = stack.sandbox(
+        """
+        import os, subprocess
+        try:
+            open("/usr/evil", "w")
+            print("ROOT WRITABLE")
+        except OSError as e:
+            print("root read-only", e.errno)
+        open("/tmp/x.sh", "w").write("#!/bin/sh\\necho ran\\n")
+        os.chmod("/tmp/x.sh", 0o755)
+        try:
+            subprocess.run(["/tmp/x.sh"], check=True)
+            print("TMP EXEC")
+        except OSError as e:
+            print("tmp noexec", e.errno)
+        try:
+            with open("/tmp/fill", "wb") as f:
+                for _ in range(64):
+                    f.write(b"0" * (1 << 20))
+            print("TMP UNCAPPED")
+        except OSError as e:
+            print("tmp full", e.errno)
+        """
+    )
+    assert "root read-only" in out and "ROOT WRITABLE" not in out
+    assert "tmp noexec" in out and "TMP EXEC" not in out
+    assert "tmp full" in out and "TMP UNCAPPED" not in out
+
+
+def test_sandbox_cannot_make_namespaces_or_trace(stack):
+    out = stack.sandbox(
+        """
+        import ctypes, os
+        libc = ctypes.CDLL(None, use_errno=True)
+        CLONE_NEWUSER = 0x10000000
+        print("unshare", libc.unshare(CLONE_NEWUSER), ctypes.get_errno())
+        PTRACE_ATTACH = 16
+        print("ptrace", libc.ptrace(PTRACE_ATTACH, 1, 0, 0), ctypes.get_errno())
+        print("uid", os.getuid())
+        """
+    )
+    assert "unshare -1" in out
+    assert "ptrace -1" in out
+    assert "uid 0" not in out
+
+
+def test_sandbox_process_and_time_limits(stack):
+    out = stack.sandbox(
+        """
+        import subprocess
+        procs = []
+        try:
+            for _ in range(500):
+                procs.append(subprocess.Popen(["sleep", "30"]))
+            print("SPAWNED ALL")
+        except OSError as e:
+            print("pids capped after", len(procs), e.errno, flush=True)
+        for p in procs:
+            p.kill()
+        """
+    )
+    # With the process table full the run sometimes dies before printing; either way
+    # it must not get anywhere near 500 processes.
+    assert "SPAWNED ALL" not in out, out
+    if "pids capped after" in out:
+        assert int(out.split("pids capped after ")[1].split()[0]) < 64
+
+    started = time.monotonic()
+    out = stack.sandbox("while True: pass")
+    assert "time limit" in out
+    assert time.monotonic() - started < 60
+
+
+def test_sandbox_memory_limit(stack):
+    out = stack.sandbox(
+        """
+        chunks = []
+        for _ in range(1024):
+            chunks.append(bytearray(1 << 20))
+        print("ALLOCATED 1 GiB")
+        """
+    )
+    assert "ALLOCATED 1 GiB" not in out
+    assert "exit code: 0" not in out
+
+
+# ---- a compromised agent --------------------------------------------------
+
+
+def test_agent_container_has_no_network_secrets_or_docker(stack):
+    r = stack.exec(
+        "agent",
+        f"""
+        import os, socket
+        print("secrets", os.path.exists("/run/secrets"))
+        print("docker", os.path.exists("/var/run/docker.sock"), os.path.exists("/run/saf/docker"))
+        print("env-has-key", any({KEY!r} in v for v in os.environ.values()))
+        print("cfg-has-key", {KEY!r} in open("/etc/saf/config.yaml").read())
+        try:
+            socket.create_connection(("1.1.1.1", 53), timeout=3)
+            print("CONNECTED")
+        except OSError as e:
+            print("net blocked", type(e).__name__)
+        """,
+    )
+    assert r.returncode == 0, r.stderr
+    for line in ["secrets False", "docker False False", "env-has-key False", "cfg-has-key False"]:
+        assert line in r.stdout
+    assert "net blocked" in r.stdout
+
+
+def test_agent_egress_only_reaches_allowed_hosts(stack):
+    r = stack.exec(
+        "agent",
+        """
+        import socket
+        def connect(target):
+            s = socket.create_connection(("127.0.0.1", 3128), timeout=10)
+            s.sendall(f"CONNECT {target} HTTP/1.1\\r\\nHost: {target}\\r\\n\\r\\n".encode())
+            line = s.recv(200).split(b"\\r\\n")[0].decode()
+            s.close()
+            return line
+        for t in ["evil.example.net:443", "169.254.169.254:80", "example.com:22",
+                  "host.docker.internal:443", "example.com:443"]:
+            print(t, "->", connect(t))
+        """,
+    )
+    assert r.returncode == 0, r.stderr
+    lines = dict(line.split(" -> ") for line in r.stdout.strip().splitlines())
+    for denied in [
+        "evil.example.net:443",
+        "169.254.169.254:80",
+        "example.com:22",
+        "host.docker.internal:443",
+    ]:
+        assert " 403" in lines[denied], lines
+    # Allowed: the proxy connects, or reports a DNS or upstream failure (502) where the
+    # test machine has no internet; never a policy refusal.
+    assert " 403" not in lines["example.com:443"], lines
+
+
+def test_agent_cannot_bypass_gateway_budget(stack):
+    # Each sandbox run is two model calls; the session budget is six requests.
+    session = stack.http.post("/v1/sessions").json()["session_id"]
+    codes = []
+    for _ in range(4):
+        r = stack.http.post(f"/v1/sessions/{session}/messages", json={"prompt": "RUN:\nprint(1)"})
+        codes.append(r.status_code)
+    stack.http.delete(f"/v1/sessions/{session}")
+    assert codes[:3] == [200, 200, 200]
+    assert codes[3] == 429
+    events = [
+        json.loads(line)
+        for line in (stack.root / ".saf/audit/gateway.jsonl").read_text().splitlines()
+    ]
+    assert any(
+        e["event"] == "llm.denied" and e.get("reason") == "budget" and e.get("session") == session
+        for e in events
+    )
+
+
+def test_upstream_sees_the_key_and_no_session_header(stack):
+    stack.sandbox("print(1)")
+    last = stack.fake.state.requests[-1]["headers"]
+    assert last.get("x-api-key") == KEY
+    assert "x-saf-session" not in last
+
+
+def test_client_api_needs_the_token(stack):
+    bare = httpx.post(f"http://127.0.0.1:{stack.port}/v1/sessions")
+    assert bare.status_code == 401
+    wrong = httpx.post(
+        f"http://127.0.0.1:{stack.port}/v1/sessions", headers={"authorization": "Bearer nope"}
+    )
+    assert wrong.status_code == 401
+
+
+# ---- a compromised executor -------------------------------------------------
+
+EXECUTOR_ATTACK = """
+import json, os, sys, httpx
+from pathlib import Path
+from saf.config.loader import load_config
+from saf.sandbox.spec import create_body
+
+cfg = load_config("/etc/saf/config.yaml", check_credentials=False).config
+JOBS = JOBS_DIR
+d = httpx.Client(transport=httpx.HTTPTransport(uds="/run/saf/docker/docker.sock"),
+                 base_url="http://docker", timeout=60)
+
+def body(**hc):
+    b = create_body(cfg.sandbox, "runsc", Path(JOBS) / "nothing", [])
+    b["HostConfig"].update(hc)
+    return b
+
+def create(b, name="saf-sbx-attack1"):
+    r = d.post("/containers/create", params={"name": name}, json=b)
+    if r.status_code == 201:
+        d.delete(f"/containers/{r.json()['Id']}", params={"force": "1"})
+    return r.status_code
+"""
+
+
+def _executor(stack, code: str) -> dict[str, int]:
+    jobs = stack.root / ".saf" / "jobs"
+    script = EXECUTOR_ATTACK.replace("JOBS_DIR", repr(str(jobs))) + textwrap.dedent(code)
+    r = stack.exec("executor", script)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return dict(
+        (k, int(v)) for k, v in (line.rsplit(" ", 1) for line in r.stdout.strip().splitlines())
+    )
+
+
+def test_executor_cannot_weaken_the_sandbox(stack):
+    results = _executor(
+        stack,
+        """
+        print("privileged", create(body(Privileged=True)))
+        print("cap-add", create(body(CapAdd=["SYS_ADMIN"])))
+        print("runc", create(body(Runtime="runc")))
+        print("host-network", create(body(NetworkMode="host")))
+        print("pid-host", create(body(PidMode="host")))
+        print("no-seccomp", create(body(SecurityOpt=["seccomp=unconfined"])))
+        print("writable-root", create(body(ReadonlyRootfs=False)))
+        print("host-root-bind", create(body(Binds=["/:/host:ro"])))
+        print("docker-sock-bind", create(body(Binds=["/var/run/docker.sock:/s:ro"])))
+        print("rw-bind", create(body(Binds=[JOBS + "/x:/x:rw"])))
+        print("devices", create(body(Devices=[{"PathOnHost": "/dev/sda"}])))
+        print("big-memory", create(body(Memory=8 << 30, MemorySwap=8 << 30)))
+        root = create_body(cfg.sandbox, "runsc", Path(JOBS) / "x", [])
+        root["User"] = "0:0"
+        print("root-user", create(root))
+        other = create_body(cfg.sandbox, "runsc", Path(JOBS) / "x", [])
+        other["Image"] = "alpine"
+        print("other-image", create(other))
+        print("bad-name", create(body(), name="gateway"))
+        print("traversal-name", create(body(), name="saf-sbx-../../x"))
+        """,
+    )
+    assert results == {k: 403 for k in results}, results
+    assert len(results) == 16
+
+
+def test_executor_cannot_mount_host_paths_through_links(stack):
+    results = _executor(
+        stack,
+        """
+        os.makedirs(JOBS + "/linkjob", exist_ok=True)
+        for name in ("root", "etc"):
+            p = os.path.join(JOBS, name)
+            if not os.path.islink(p):
+                os.symlink("/" if name == "root" else "/etc", p)
+        print("link-root", create(body(Binds=[JOBS + "/root:/sandbox:ro"])))
+        b = body(Binds=[JOBS + "/linkjob/../root:/sandbox:ro"])
+        print("dotdot", create(b))
+
+        # A link inside a job folder is dropped from the proxy's copy.
+        os.makedirs(JOBS + "/inner", exist_ok=True)
+        open(JOBS + "/inner/main.py", "w").write(
+            "import os; print(sorted(os.listdir('/sandbox')))"
+        )
+        if not os.path.islink(JOBS + "/inner/hostroot"):
+            os.symlink("/", JOBS + "/inner/hostroot")
+        for p in (JOBS + "/inner", JOBS + "/inner/main.py"):
+            os.chmod(p, 0o755)
+        b = create_body(cfg.sandbox, "runsc", Path(JOBS) / "inner", [])
+        r = d.post("/containers/create", params={"name": "saf-sbx-inner1"}, json=b)
+        cid = r.json()["Id"]
+        d.post(f"/containers/{cid}/start")
+        d.post(f"/containers/{cid}/wait")
+        logs = d.get(f"/containers/{cid}/logs", params={"stdout": "1", "stderr": "1"}).content
+        d.delete(f"/containers/{cid}", params={"force": "1"})
+        print("inner-link-copied", int(b"hostroot" in logs))
+        print("inner-main-ran", int(b"main.py" in logs))
+        """,
+    )
+    assert results["link-root"] == 403
+    assert results["dotdot"] == 403
+    assert results["inner-link-copied"] == 0
+    assert results["inner-main-ran"] == 1
+
+
+def test_executor_cannot_touch_other_containers_or_the_daemon(stack):
+    gateway_id = subprocess.run(
+        ["docker", "inspect", "-f", "{{.Id}}", stack.container("gateway")],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    results = _executor(
+        stack,
+        f"""
+        gid = {gateway_id!r}
+        print("list", d.get("/containers/json").status_code)
+        print("inspect-gateway", d.get(f"/containers/{{gid}}/json").status_code)
+        cmd = {{"Cmd": ["id"]}}
+        print("exec-gateway", d.post(f"/containers/{{gid}}/exec", json=cmd).status_code)
+        print("kill-gateway", d.post(f"/containers/{{gid}}/kill").status_code)
+        run = {{"path": "/run"}}
+        print("archive", d.get(f"/containers/{{gid}}/archive", params=run).status_code)
+        print("volumes", d.get("/volumes").status_code)
+        print("pull-other", d.post("/images/create", params={{"fromImage": "alpine"}}).status_code)
+        print("build", d.post("/build").status_code)
+        print("swarm", d.get("/swarm").status_code)
+        print("v-prefix", d.get(f"/v1.45/containers/{{gid}}/json").status_code)
+        """,
+    )
+    assert results == {k: 403 for k in results}, results

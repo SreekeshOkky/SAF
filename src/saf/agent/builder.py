@@ -7,7 +7,7 @@ executor instead of running code in this process.
 
 from __future__ import annotations
 
-import uuid
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -21,16 +21,31 @@ from pydantic_ai.providers import Provider, infer_provider_class
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from ..config.models import SAFConfig
-from ..providers import OPENAI_COMPATIBLE_ONLY, PLACEHOLDER_KEY, canonical_provider
+from ..providers import (
+    OPENAI_COMPATIBLE_ONLY,
+    PLACEHOLDER_KEY,
+    SESSION_HEADER,
+    canonical_provider,
+)
 
 GATEWAY_HOST = "http://saf-gateway"
 EXECUTOR_HOST = "http://saf-executor"
+
+
+# The session the current agent run belongs to. Sent to the gateway on every
+# model call so it can enforce per-session budgets.
+CURRENT_SESSION: ContextVar[str] = ContextVar("saf_session", default="default")
+
+
+async def _tag_session(request: httpx2.Request) -> None:
+    request.headers[SESSION_HEADER] = CURRENT_SESSION.get()
 
 
 def gateway_http_client(socket: Path, timeout: float = 600.0) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(
         transport=httpx2.AsyncHTTPTransport(uds=str(socket)),
         timeout=httpx2.Timeout(timeout, connect=10.0),
+        event_hooks={"request": [_tag_session]},
     )
 
 
@@ -89,7 +104,7 @@ def format_result(result: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def run_python_tool(config: SAFConfig, executor_socket: Path, session_id: str) -> Tool[Any]:
+def run_python_tool(config: SAFConfig, executor_socket: Path) -> Tool[Any]:
     sandbox = config.sandbox
     assert sandbox is not None and config.tools.run_python is not None
     lim = sandbox.limits
@@ -111,7 +126,7 @@ def run_python_tool(config: SAFConfig, executor_socket: Path, session_id: str) -
             timeout=lim.timeout + 60,
         ) as client:
             response = await client.post(
-                f"{EXECUTOR_HOST}/jobs", json={"code": code, "session_id": session_id}
+                f"{EXECUTOR_HOST}/jobs", json={"code": code, "session_id": CURRENT_SESSION.get()}
             )
         if response.status_code != 200:
             return f"the sandbox could not run this code: {response.text}"
@@ -124,17 +139,15 @@ def build_agent(
     config: SAFConfig,
     gateway_socket: Path,
     executor_socket: Path | None = None,
-    session_id: str | None = None,
     model: Model | None = None,
 ) -> Agent[Any, Any]:
     """Build the agent. ``model`` overrides the gateway-wired model (used in tests)."""
-    session_id = session_id or uuid.uuid4().hex[:12]
     spec = {k: v for k, v in config.agent.items() if k != "model"}
     tools: list[Tool[Any]] = []
     if config.run_python_enabled:
         if executor_socket is None:
             raise ValueError("run_python is enabled but no executor socket was given")
-        tools.append(run_python_tool(config, executor_socket, session_id))
+        tools.append(run_python_tool(config, executor_socket))
     return Agent.from_spec(
         spec,
         model=model or build_model(config, gateway_socket),

@@ -115,10 +115,18 @@ def test_secret_ref_resolution(tmp_path, monkeypatch):
     assert not SecretRef(env="SAF_DOES_NOT_EXIST").is_available()
 
 
-@pytest.mark.parametrize("profile, phase", [("compose", "Phase 1"), ("cluster", "Phase 3")])
-def test_future_profiles_say_when(profile, phase):
-    with pytest.raises(ConfigError, match=phase):
-        parse_config({**MINIMAL, "profile": profile})
+def test_cluster_profile_says_when():
+    with pytest.raises(ConfigError, match="Phase 3"):
+        parse_config({**MINIMAL, "profile": "cluster"})
+
+
+def test_compose_profile_needs_docker_sandbox():
+    parse_config({**MINIMAL, "profile": "compose"}, check_credentials=False)
+    with pytest.raises(ConfigError, match="docker"):
+        parse_config(
+            {**MINIMAL, "profile": "compose", "sandbox": {"backend": "subprocess"}},
+            check_credentials=False,
+        )
 
 
 def test_model_is_required():

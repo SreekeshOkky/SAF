@@ -53,6 +53,7 @@ testpaths = ["tests"]
 markers = [
     "docker: needs a running Docker daemon",
     "bwrap: needs bubblewrap installed",
+    "stack: brings up a compose stack with `saf up` (needs Docker with gVisor)",
 ]
 
 [tool.ruff]

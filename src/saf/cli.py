@@ -143,22 +143,128 @@ def run(
     config: Path = typer.Option(Path(DEFAULT_CONFIG), "--config", "-c"),
 ):
     """Send one prompt and print the answer."""
+    if _profile(config) == "compose":
+        from .remote import run_once
+
+        raise typer.Exit(run_once(_load(config), prompt))
     _run_local(config, "--prompt", prompt)
 
 
 @app.command()
 def chat(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
     """Chat with the agent in the terminal."""
+    if _profile(path) == "compose":
+        from .remote import chat as remote_chat
+
+        raise typer.Exit(remote_chat(_load(path)))
     _run_local(path)
+
+
+def _profile(path: Path) -> str:
+    return _load(path, check_credentials=False).profile
+
+
+def _compose_config(path: Path):
+    config = _load(path)
+    if config.profile != "compose":
+        typer.secho(
+            f"{path} uses the {config.profile} profile; set `profile: compose`", fg="red", err=True
+        )
+        raise typer.Exit(2)
+    return config
+
+
+@app.command()
+def up(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    build: bool = typer.Option(True, help="Build the SAF image first."),
+):
+    """Start the compose stack: gateway, agent, executor and Docker proxy."""
+    import yaml
+
+    from .deploy.compose import render
+    from .deploy.runner import ComposeError
+    from .deploy.runner import up as compose_up
+
+    config = _compose_config(path)
+    missing = [
+        f"{p} ({ref.describe()})"
+        for p in {config.provider, *config.credentials}
+        if (ref := config.credential_for(p)) is not None
+        and not ref.is_available()
+        and config.upstreams().get(p) is not None
+        and config.upstreams()[p].requires_key
+    ]
+    if missing:
+        typer.secho(f"error: credentials not available: {', '.join(missing)}", fg="red", err=True)
+        raise typer.Exit(1)
+    rendered = render(config, yaml.safe_load(path.read_text()))
+    typer.echo(f"wrote {rendered.compose_file}")
+    try:
+        compose_up(rendered, config, build=build)
+    except ComposeError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
+    host = "127.0.0.1" if config.gateway.bind in ("0.0.0.0", "::") else config.gateway.bind
+    typer.secho(f"SAF is up at http://{host}:{config.gateway.port}", fg="green")
+    typer.echo(f"Next: saf chat {path}   Stop: saf down {path}")
+
+
+@app.command()
+def down(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    volumes: bool = typer.Option(True, help="Remove the socket volumes too."),
+):
+    """Stop the compose stack."""
+    from .deploy.runner import ComposeError, run_compose
+
+    config = _compose_config(path)
+    try:
+        code = run_compose(config, "down", *(["-v"] if volumes else []))
+    except ComposeError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
+    # Secrets copied from environment variables by `saf up`.
+    shutil.rmtree(config.base_dir / ".saf" / "secrets", ignore_errors=True)
+    raise typer.Exit(code)
+
+
+@app.command()
+def logs(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    follow: bool = typer.Option(False, "--follow", "-f"),
+    service: str | None = typer.Option(None, help="gateway, agent, executor or docker-proxy"),
+):
+    """Show the compose stack's logs."""
+    from .deploy.runner import ComposeError, run_compose
+
+    args = ["logs", *(["-f"] if follow else []), *([service] if service else [])]
+    try:
+        raise typer.Exit(run_compose(_compose_config(path), *args))
+    except ComposeError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
+
+
+@app.command()
+def status(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
+    """Show the compose stack's services and their health."""
+    from .deploy.runner import ComposeError, run_compose
+
+    try:
+        raise typer.Exit(run_compose(_compose_config(path), "ps"))
+    except ComposeError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
 
 
 # ---- internal commands, started by `saf run` and `saf chat` ---------------
 
 
-def _serve(app_, socket: Path) -> None:
+def _serve(app_, socket: Path, umask: int = 0o077) -> None:
     import uvicorn
 
-    os.umask(0o077)  # the socket is only for this user
+    os.umask(umask)  # by default the socket is only for this user
     uvicorn.run(app_, uds=str(socket), log_level="warning")
 
 
@@ -170,11 +276,38 @@ def gateway_cmd(path: Path, socket: Path = typer.Option(...)):
 
 
 @app.command("executor", hidden=True)
-def executor_cmd(path: Path, socket: Path = typer.Option(...)):
-    from .executor import create_app
+def executor_cmd(
+    path: Path,
+    socket: Path = typer.Option(...),
+    docker_socket: str | None = typer.Option(None, help="Docker Engine API socket (compose)."),
+    jobs_dir: str | None = typer.Option(None, help="Host folder for staged jobs (compose)."),
+):
+    from .executor import Executor, create_app
 
     # The executor never reads secrets, so it does not check them.
-    _serve(create_app(_load(path, check_credentials=False)), socket)
+    config = _load(path, check_credentials=False)
+    executor = Executor(config, docker_socket=docker_socket, jobs_dir=jobs_dir)
+    _serve(create_app(config, executor), socket)
+
+
+@app.command("docker-proxy", hidden=True)
+def docker_proxy_cmd(
+    path: Path,
+    socket: Path = typer.Option(...),
+    jobs_dir: str = typer.Option(...),
+    stage_dir: str = typer.Option(...),
+    docker_socket: str = typer.Option("/var/run/docker.sock"),
+):
+    from .dockerproxy.app import build_policy, create_app
+
+    config = _load(path, check_credentials=False)
+    # Runs as root without capabilities in its own volume; the socket must be
+    # usable by the executor's user, the only other service that mounts it.
+    _serve(
+        create_app(config, build_policy(config, jobs_dir), stage_dir, docker_socket),
+        socket,
+        umask=0,
+    )
 
 
 @app.command("agent-worker", hidden=True)
@@ -191,6 +324,47 @@ def agent_worker(
         asyncio.run(one_shot(config, gateway_socket, executor_socket, prompt))
     else:
         asyncio.run(chat_loop(config, gateway_socket, executor_socket))
+
+
+@app.command("gateway-serve", hidden=True)
+def gateway_serve_cmd(
+    path: Path,
+    llm_socket: Path = typer.Option(...),
+    egress_socket: Path = typer.Option(...),
+    agent_socket: Path = typer.Option(...),
+    port: int = typer.Option(8080),
+):
+    from .gateway.serve import serve_gateway
+
+    config = _load(path)
+    asyncio.run(serve_gateway(config, llm_socket, egress_socket, agent_socket, port=port))
+
+
+@app.command("agent-server", hidden=True)
+def agent_server_cmd(
+    path: Path,
+    socket: Path = typer.Option(...),
+    gateway_socket: Path = typer.Option(...),
+    executor_socket: Path | None = typer.Option(None),
+    egress_socket: Path | None = typer.Option(None),
+):
+    from .agent.server import create_app
+
+    config = _load(path, check_credentials=False)  # the agent has no keys, by design
+    _serve(create_app(config, gateway_socket, executor_socket, egress_socket), socket)
+
+
+@app.command("probe", hidden=True)
+def probe_cmd(socket: str = typer.Option(...), path: str = typer.Option("/health")):
+    """Health check: exit 0 if GET <path> on the Unix socket answers 200."""
+    import httpx
+
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=socket), timeout=3) as c:
+            ok = c.get(f"http://saf{path}").status_code == 200
+    except httpx.HTTPError:
+        ok = False
+    raise typer.Exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

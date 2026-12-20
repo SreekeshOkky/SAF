@@ -14,7 +14,7 @@ A label for logs. Default `saf-agent`.
 
 ## `profile`
 
-`local` (default). `compose` arrives in Phase 1 and `cluster` in Phase 3.
+`local` (default) runs the gateway, executor and agent as processes on your machine. `compose` runs them as hardened containers with `saf up` and needs `sandbox.backend: docker` (the default). `cluster` arrives in Phase 3.
 
 ## `credentials`
 
@@ -67,6 +67,15 @@ tools:
 | `audit.sink` | `jsonl` | `jsonl`, `stdout` or `none`. |
 | `audit.path` | `./var/audit` | Folder for `gateway.jsonl` and `executor.jsonl`. |
 | `timeout` | `600s` | Upstream request timeout. |
+| `port` | `8080` | `compose`: the client API port on the host. |
+| `bind` | `127.0.0.1` | `compose`: the host address the client API is published on. |
+| `client_token` | none | `compose`: a secret reference (`{env: ...}` or `{file: ...}`). When set, the client API requires `Authorization: Bearer <token>`. |
+| `egress.allow` | `[]` | `compose`: hosts agent-side tools may reach over HTTPS, such as `docs.python.org` or `*.wikipedia.org`. Empty means no egress. |
+| `egress.ports` | `[443]` | Ports allowed for those hosts. |
+| `egress.allow_private` | `false` | Allow hosts that resolve to private, loopback or link-local addresses. |
+| `budgets.session_requests` | none | Model calls per session. Further calls get HTTP 429. |
+| `budgets.session_tokens` | none | Input plus output tokens per session, counted from provider responses. |
+| `budgets.total_tokens` | none | Tokens across all sessions since the gateway started. |
 
 The gateway attaches a key only to inference requests: `POST` to paths such as `chat/completions`, `responses`, `embeddings`, `v1/messages` and Gemini's `models/*:generateContent`. Anything else (files, fine-tuning, batches, admin APIs) gets a 403. To allow more, set `allowed_paths` (glob patterns relative to `url`, `["*"]` for any) and `allowed_methods`.
 
@@ -81,6 +90,22 @@ gateway:
   upstreams:
     openai: {url: "http://llm.internal:8000/v1", default_env: INTERNAL_LLM_KEY}
 ```
+
+## `compose`
+
+Settings for `saf up`. All optional.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `project` | `saf-<name>` | Docker Compose project name. |
+| `image` | `saf-agent:local` | Image for the SAF services. |
+| `build` | `true` | Build `image` from this SAF checkout (or from PyPI when installed as a package). Set `false` to use a published image. |
+| `build_ca` | none | A CA certificate file to trust during the build, for networks behind a TLS-inspecting proxy. `SAF_BUILD_CA_CERT` does the same. |
+| `memory` | `512m` | Memory limit for each SAF service container. |
+| `pids` | `256` | Process limit for each SAF service container. |
+| `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
+
+`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs and secrets to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again.
 
 ## `runtime_dir`
 

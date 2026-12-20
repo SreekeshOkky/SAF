@@ -1,0 +1,19 @@
+# A sandboxed agent as a hardened container stack.
+# Run: export ANTHROPIC_API_KEY=... SAF_CLIENT_TOKEN=$(openssl rand -hex 16)
+#      saf up examples/compose/config.yaml
+#      saf run "What is the 50th prime?" -c examples/compose/config.yaml
+#      saf down examples/compose/config.yaml
+name: compose-demo
+profile: compose
+
+agent:
+  model: anthropic:claude-sonnet-5-5
+  instructions: Use run_python for anything you need to compute.
+
+sandbox: true                      # gVisor is required unless sandbox.allow_runc: true
+
+gateway:
+  client_token: {env: SAF_CLIENT_TOKEN}
+  budgets: {session_requests: 30, session_tokens: 200000}
+  egress:
+    allow: []                      # e.g. [docs.python.org] for agent-side web tools
