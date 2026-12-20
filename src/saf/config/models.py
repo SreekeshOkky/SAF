@@ -1,0 +1,316 @@
+"""The ``config.yaml`` schema.
+
+The ``agent:`` block is a native Pydantic AI agent spec. Every other top-level
+key belongs to SAF and has a safe default, so the smallest valid file is::
+
+    agent:
+      model: anthropic:claude-sonnet-5-5
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ..providers import (
+    KNOWN_UPSTREAMS,
+    Upstream,
+    UpstreamOverride,
+    canonical_provider,
+    provider_of,
+)
+from .secrets import SecretRef
+
+_SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgKMG]i?[bB]?|[bB])?\s*$")
+_SIZE_FACTORS = {
+    "": 1,
+    "b": 1,
+    "k": 1000,
+    "kb": 1000,
+    "ki": 1024,
+    "kib": 1024,
+    "m": 1000**2,
+    "mb": 1000**2,
+    "mi": 1024**2,
+    "mib": 1024**2,
+    "g": 1000**3,
+    "gb": 1000**3,
+    "gi": 1024**3,
+    "gib": 1024**3,
+}
+_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m)?\s*$")
+
+
+def parse_size(value: int | str) -> int:
+    """``'256m'`` -> 256000000 (Docker style: m = MB), ``'1MiB'`` -> 1048576."""
+    if isinstance(value, int):
+        return value
+    match = _SIZE_RE.match(value)
+    if not match:
+        raise ValueError(f"cannot read size {value!r}; use forms like 256m, 1MiB or 1048576")
+    number, unit = match.groups()
+    return int(float(number) * _SIZE_FACTORS[(unit or "").lower()])
+
+
+def parse_duration(value: float | int | str) -> float:
+    """``'30s'`` -> 30.0, ``'500ms'`` -> 0.5, ``'2m'`` -> 120.0, ``30`` -> 30.0."""
+    if isinstance(value, int | float):
+        return float(value)
+    match = _DURATION_RE.match(value)
+    if not match:
+        raise ValueError(f"cannot read duration {value!r}; use forms like 30s, 500ms or 2m")
+    number, unit = match.groups()
+    return float(number) * {"ms": 0.001, "s": 1, "m": 60, None: 1}[unit]
+
+
+def _canonical_keys(v: Any, what: str) -> Any:
+    """Key a provider map by canonical provider name (``google-gla`` -> ``google``)."""
+    if not isinstance(v, dict):
+        return v
+    out: dict[str, Any] = {}
+    for name, value in v.items():
+        canonical = canonical_provider(str(name))
+        if canonical in out:
+            raise ValueError(
+                f"{what} names provider {canonical!r} twice (as {name!r} and an alias); keep one"
+            )
+        out[canonical] = value
+    return out
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SandboxLimits(_Strict):
+    memory: str = "256m"
+    cpus: float = 1.0
+    pids: int = 128
+    timeout: float = 30.0
+    output: int = 1024 * 1024
+    """Bytes of stdout and of stderr kept from each run; the rest is cut."""
+    tmp: str = "64m"
+    """Size of the writable, noexec ``/tmp`` inside the sandbox."""
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _duration(cls, v: Any) -> float:
+        return parse_duration(v)
+
+    @field_validator("output", mode="before")
+    @classmethod
+    def _size(cls, v: Any) -> int:
+        return parse_size(v)
+
+    @field_validator("memory", "tmp")
+    @classmethod
+    def _docker_size(cls, v: str) -> str:
+        parse_size(v)
+        return v
+
+    @property
+    def memory_bytes(self) -> int:
+        return parse_size(self.memory)
+
+
+class Mount(_Strict):
+    src: str
+    dst: str
+    mode: Literal["ro"] = "ro"
+    """Mounts are read-only. The agent writes only to the sandbox's temporary ``/tmp``."""
+
+    @field_validator("dst")
+    @classmethod
+    def _absolute(cls, v: str) -> str:
+        if not v.startswith("/"):
+            raise ValueError(f"mount destination {v!r} must be an absolute path")
+        if v in ("/", "/sandbox", "/tmp", "/proc", "/dev", "/sys"):
+            raise ValueError(f"mount destination {v!r} is reserved")
+        return v
+
+
+class SandboxConfig(_Strict):
+    backend: Literal["docker", "subprocess"] = "docker"
+    """``docker`` (default): one hardened container per run. ``subprocess``: bubblewrap
+    on Linux, for quick local runs without Docker."""
+    runtime: Literal["auto", "runsc", "runc"] = "auto"
+    """``auto`` uses gVisor (``runsc``) when Docker has it, else hardened ``runc``."""
+    allow_runc: bool = False
+    """Allow plain ``runc`` outside the ``local`` profile. Off by default."""
+    image: str = "python:3.12-slim"
+    network: Literal["none"] = "none"
+    """Sandboxes never get a network. The field exists so the file says so."""
+    user: str = "65534:65534"
+    limits: SandboxLimits = Field(default_factory=SandboxLimits)
+    mounts: list[Mount] = Field(default_factory=list)
+    scrub: bool = True
+    """Copy mounts through a filter that drops credential files (``.env``, ``*.pem``, ...)."""
+    allow_unsandboxed: bool = False
+    """Let the ``subprocess`` backend run without bubblewrap. Only for tests."""
+
+
+class RunPythonTool(_Strict):
+    enabled: bool = True
+    description: str | None = None
+    """Extra words added to the tool description the model sees."""
+
+
+class ToolsConfig(_Strict):
+    run_python: RunPythonTool | None = None
+    """``None`` means not set: a ``sandbox:`` block then turns it on."""
+
+    @field_validator("run_python", mode="before")
+    @classmethod
+    def _bool_form(cls, v: Any) -> Any:
+        if v is True:
+            return {}
+        if v is False:
+            return {"enabled": False}  # an explicit opt-out survives the defaults
+        if isinstance(v, dict) and v.pop("sandbox", True) is not True:
+            raise ValueError(
+                "run_python always runs in the sandbox; `sandbox: false` is not allowed"
+            )
+        return v
+
+
+class AuditConfig(_Strict):
+    sink: Literal["jsonl", "stdout", "none"] = "jsonl"
+    path: str = "./var/audit"
+
+
+class GatewayConfig(_Strict):
+    upstreams: dict[str, UpstreamOverride] = Field(default_factory=dict)
+    """Extra or overridden upstreams, for example a self-hosted OpenAI-compatible server.
+    For a built-in provider, only the fields given change."""
+    audit: AuditConfig = Field(default_factory=AuditConfig)
+    timeout: float = 600.0
+
+    @field_validator("upstreams", mode="before")
+    @classmethod
+    def _canonical(cls, v: Any) -> Any:
+        return _canonical_keys(v, "gateway.upstreams")
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _duration(cls, v: Any) -> float:
+        return parse_duration(v)
+
+    @model_validator(mode="after")
+    def _new_upstreams_have_url(self) -> GatewayConfig:
+        for name, override in self.upstreams.items():
+            if name not in KNOWN_UPSTREAMS and override.url is None:
+                raise ValueError(f"gateway.upstreams.{name} is a new provider and needs a `url`")
+        return self
+
+
+class SAFConfig(_Strict):
+    name: str = "saf-agent"
+    profile: Literal["local", "compose", "cluster"] = "local"
+    agent: dict[str, Any]
+    credentials: dict[str, SecretRef] = Field(default_factory=dict)
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig)
+    sandbox: SandboxConfig | None = None
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    runtime_dir: str = "./var/run"
+    """Where the gateway and executor put their Unix sockets."""
+
+    # Set by the loader; not part of the file.
+    base_dir: Path = Field(default=Path("."), exclude=True)
+
+    @field_validator("credentials", mode="before")
+    @classmethod
+    def _canonical_credentials(cls, v: Any) -> Any:
+        return _canonical_keys(v, "credentials")
+
+    @field_validator("sandbox", mode="before")
+    @classmethod
+    def _sandbox_bool(cls, v: Any) -> Any:
+        if v is True:
+            return {}
+        if v is False:
+            return None
+        return v
+
+    @field_validator("profile")
+    @classmethod
+    def _profile_ready(cls, v: str) -> str:
+        if v == "compose":
+            raise ValueError("the compose profile arrives in Phase 1; use `local` for now")
+        if v == "cluster":
+            raise ValueError("the cluster profile arrives in Phase 3; use `local` for now")
+        return v
+
+    @field_validator("agent")
+    @classmethod
+    def _agent_has_model(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if "model" not in v:
+            raise ValueError("agent.model is required, for example `anthropic:claude-sonnet-5-5`")
+        return v
+
+    @model_validator(mode="after")
+    def _wire_defaults(self) -> SAFConfig:
+        # `sandbox: true` alone gives the agent run_python.
+        if self.sandbox is not None and self.tools.run_python is None:
+            self.tools.run_python = RunPythonTool()
+        if self.run_python_enabled and self.sandbox is None:
+            self.sandbox = SandboxConfig()
+        return self
+
+    @property
+    def run_python_enabled(self) -> bool:
+        return self.tools.run_python is not None and self.tools.run_python.enabled
+
+    @property
+    def needs_executor(self) -> bool:
+        """The executor (and so Docker or bubblewrap) is needed only for sandboxed tools."""
+        return self.sandbox is not None and self.run_python_enabled
+
+    # ---- derived values -------------------------------------------------
+
+    @property
+    def model_name(self) -> str:
+        model = self.agent["model"]
+        if isinstance(model, dict):
+            if "provider" in model:
+                return f"{model['provider']}:{model['name']}"
+            return str(model["name"])
+        return str(model)
+
+    @property
+    def provider(self) -> str:
+        return canonical_provider(provider_of(self.model_name))
+
+    def upstreams(self) -> dict[str, Upstream]:
+        """Built-in upstreams with the config's overrides merged in field by field."""
+        merged = dict(KNOWN_UPSTREAMS)
+        for name, override in self.gateway.upstreams.items():
+            merged[name] = override.apply_to(KNOWN_UPSTREAMS.get(name))
+        return merged
+
+    def credential_for(self, provider: str) -> SecretRef | None:
+        provider = canonical_provider(provider)
+        if provider in self.credentials:
+            return self.credentials[provider]
+        upstream = self.upstreams().get(provider)
+        if upstream and upstream.default_env:
+            return SecretRef(env=upstream.default_env)
+        return None
+
+    def resolve_path(self, p: str) -> Path:
+        path = Path(p).expanduser()
+        return path if path.is_absolute() else (self.base_dir / path).resolve()
+
+    @property
+    def runtime_path(self) -> Path:
+        return self.resolve_path(self.runtime_dir)
+
+    @property
+    def gateway_socket(self) -> Path:
+        return self.runtime_path / "gateway.sock"
+
+    @property
+    def executor_socket(self) -> Path:
+        return self.runtime_path / "executor.sock"

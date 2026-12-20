@@ -1,0 +1,66 @@
+[project]
+name = "saf-agent"
+version = "0.1.0"
+description = "Sandboxed Agent Framework: run Pydantic AI agents behind real trust boundaries from a single config.yaml"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Sreekesh O S" }]
+keywords = ["ai", "agents", "sandbox", "pydantic-ai", "security", "gvisor"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+dependencies = [
+    "pydantic-ai-slim[anthropic,openai,google]>=2.80",
+    "pydantic>=2.10",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+groq = ["pydantic-ai-slim[groq]"]
+mistral = ["pydantic-ai-slim[mistral]"]
+harness = ["pydantic-ai-harness"]
+
+[project.scripts]
+saf = "saf.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/SreekeshOkky/SAF"
+Design = "https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/saf"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "docker: needs a running Docker daemon",
+    "bwrap: needs bubblewrap installed",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/saf/cli.py" = ["B008"]  # typer declares options as argument defaults

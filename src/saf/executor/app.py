@@ -1,0 +1,127 @@
+"""The executor: the only SAF process allowed to start sandboxes.
+
+The agent sends a job (code plus a session id). The executor stages the code
+and the configured inputs into a fresh temporary directory, runs one sandbox,
+returns capped output, and deletes everything it staged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import shutil
+import tempfile
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from ..audit import AuditLog
+from ..config.models import SAFConfig
+from ..sandbox import SandboxBackend, StagedMount, make_backend, stage_mount
+
+MAX_CODE_BYTES = 256 * 1024
+
+
+class Job(BaseModel):
+    code: str = Field(max_length=MAX_CODE_BYTES)
+    session_id: str | None = None
+    job_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+
+
+def _make_readable(root: Path) -> None:
+    """Sandboxes run as an unprivileged user; staged files must be world-readable."""
+    for dirpath, _dirnames, filenames in os.walk(root):
+        os.chmod(dirpath, 0o755)
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o444)
+
+
+class Executor:
+    def __init__(
+        self, config: SAFConfig, backend: SandboxBackend | None = None, concurrency: int = 4
+    ):
+        if config.sandbox is None:
+            raise ValueError("the executor needs a `sandbox:` block in the config")
+        self.config = config
+        self.sandbox = config.sandbox
+        self.backend = backend or make_backend(config.sandbox, profile=config.profile)
+        self.audit = AuditLog(config.gateway.audit, "executor", base=config.base_dir)
+        self._slots = asyncio.Semaphore(concurrency)
+
+    async def prepare(self) -> None:
+        await self.backend.prepare()
+        self.audit.write("executor.start", **self.backend.describe())
+
+    async def run(self, job: Job) -> dict[str, object]:
+        async with self._slots:
+            work = Path(tempfile.mkdtemp(prefix="saf-job-"))
+            try:
+                script_dir = work / "sandbox"
+                script_dir.mkdir()
+                (script_dir / "main.py").write_text(job.code)
+                staging = work / "inputs"
+                staging.mkdir()
+                mounts = [
+                    StagedMount(
+                        host_path=stage_mount(
+                            self.config.resolve_path(m.src), staging, i, self.sandbox.scrub
+                        ),
+                        dst=m.dst,
+                    )
+                    for i, m in enumerate(self.sandbox.mounts)
+                ]
+                _make_readable(work)
+                result = await self.backend.run(script_dir, mounts)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+
+        self.audit.write(
+            "job.finished",
+            job_id=job.job_id,
+            session_id=job.session_id,
+            code_sha256=hashlib.sha256(job.code.encode()).hexdigest(),
+            code_bytes=len(job.code.encode()),
+            exit_code=result.exit_code,
+            timed_out=result.timed_out,
+            stdout_bytes=len(result.stdout),
+            stderr_bytes=len(result.stderr),
+            ms=result.duration_ms,
+        )
+        return {"job_id": job.job_id, **result.to_dict()}
+
+
+def create_app(config: SAFConfig, executor: Executor | None = None) -> FastAPI:
+    executor = executor or Executor(config)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await executor.prepare()
+        yield
+
+    app = FastAPI(
+        title="SAF executor", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
+    app.state.executor = executor
+
+    @app.get("/health")
+    async def health() -> dict[str, object]:
+        return {"ok": True, **executor.backend.describe()}
+
+    @app.post("/jobs")
+    async def run_job(job: Job):
+        try:
+            return await executor.run(job)
+        except ValueError as e:  # a missing mount, or one that looks like a credential file
+            return JSONResponse({"error": str(e)}, 400)
+        except OSError as e:  # staging a mount failed (permissions, disk full, ...)
+            return JSONResponse({"error": f"could not stage the sandbox inputs: {e}"}, 400)
+
+    return app

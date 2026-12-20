@@ -1,0 +1,4 @@
+# The smallest SAF agent: a model and nothing else.
+# Run: export ANTHROPIC_API_KEY=... && saf chat examples/minimal/config.yaml
+agent:
+  model: anthropic:claude-sonnet-5-5

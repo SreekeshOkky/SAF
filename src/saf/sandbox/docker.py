@@ -1,0 +1,163 @@
+"""Docker backend: one hardened, throwaway container per run.
+
+The flags follow the hardened example in the Anthropic secure deployment guide.
+gVisor (``runsc``) is used when the Docker daemon has it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import uuid
+from pathlib import Path
+
+from ..config.models import SandboxConfig
+from .base import RunResult, StagedMount, run_process
+
+
+class SandboxUnavailable(RuntimeError):
+    pass
+
+
+async def _capture(*argv: str) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    out, _ = await proc.communicate()
+    return proc.returncode or 0, out.decode("utf-8", "replace").strip()
+
+
+async def docker_runtimes(docker: str = "docker") -> list[str]:
+    code, out = await _capture(docker, "info", "--format", "{{json .Runtimes}}")
+    if code != 0:
+        raise SandboxUnavailable(f"cannot reach the Docker daemon: {out}")
+    try:
+        return sorted(json.loads(out))
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+class DockerBackend:
+    name = "docker"
+
+    def __init__(self, config: SandboxConfig, profile: str = "local", docker: str = "docker"):
+        self.config = config
+        self.profile = profile
+        self.docker = docker
+        self.runtime: str | None = None  # resolved in prepare()
+
+    async def prepare(self) -> None:
+        if shutil.which(self.docker) is None:
+            raise SandboxUnavailable("the docker CLI is not installed")
+        runtimes = await docker_runtimes(self.docker)
+        wanted = self.config.runtime
+        if wanted == "runsc" and "runsc" not in runtimes:
+            raise SandboxUnavailable(
+                "sandbox.runtime is runsc but Docker has no runsc runtime; install gVisor "
+                "(https://gvisor.dev/docs/user_guide/install/) or set runtime: auto"
+            )
+        if wanted == "auto":
+            wanted = "runsc" if "runsc" in runtimes else "runc"
+        if wanted == "runc" and self.profile != "local" and not self.config.allow_runc:
+            raise SandboxUnavailable(
+                f"gVisor is required in the {self.profile} profile; install it or set "
+                "sandbox.allow_runc: true"
+            )
+        self.runtime = wanted
+
+        code, _ = await _capture(self.docker, "image", "inspect", self.config.image)
+        if code != 0:
+            code, out = await _capture(self.docker, "pull", "--quiet", self.config.image)
+            if code != 0:
+                raise SandboxUnavailable(f"cannot pull sandbox image {self.config.image}: {out}")
+
+    def build_argv(self, name: str, script_dir: Path, mounts: list[StagedMount]) -> list[str]:
+        c, lim = self.config, self.config.limits
+        argv = [
+            self.docker,
+            "run",
+            "--rm",
+            "--name",
+            name,
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--read-only",
+            "--tmpfs",
+            f"/tmp:rw,noexec,nosuid,nodev,size={lim.tmp}",
+            "--memory",
+            lim.memory,
+            "--memory-swap",
+            lim.memory,
+            "--cpus",
+            str(lim.cpus),
+            "--pids-limit",
+            str(lim.pids),
+            "--ipc",
+            "private",
+            "--user",
+            c.user,
+            "--workdir",
+            "/tmp",
+            "--env",
+            "HOME=/tmp",
+            "--env",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "--env",
+            "PYTHONUNBUFFERED=1",
+            "--label",
+            "saf.sandbox=1",
+            "--volume",
+            f"{script_dir}:/sandbox:ro",
+        ]
+        for m in mounts:
+            argv += ["--volume", f"{m.host_path}:{m.dst}:ro"]
+        if self.runtime == "runsc":
+            argv += ["--runtime", "runsc"]
+        # coreutils `timeout` enforces the limit on the code itself (exit 124);
+        # the outer timeout in run() also covers container start-up.
+        argv += [
+            c.image,
+            "timeout",
+            "-k",
+            "2",
+            f"{lim.timeout:g}",
+            "python",
+            "-I",
+            "/sandbox/main.py",
+        ]
+        return argv
+
+    async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
+        if self.runtime is None:
+            await self.prepare()
+        name = f"saf-sbx-{uuid.uuid4().hex[:12]}"
+        argv = self.build_argv(name, script_dir, mounts)
+        try:
+            result = await run_process(
+                argv,
+                timeout=self.config.limits.timeout + 15,
+                output_limit=self.config.limits.output,
+                on_timeout=[self.docker, "kill", name],
+            )
+            if result.exit_code == 124:
+                result.timed_out = True
+            return result
+        finally:
+            # --rm covers the normal case; this covers a killed client.
+            await _capture(self.docker, "rm", "--force", name)
+
+    def describe(self) -> dict[str, object]:
+        return {
+            "backend": self.name,
+            "runtime": self.runtime,
+            "image": self.config.image,
+            "network": "none",
+            "memory": self.config.limits.memory,
+            "pids": self.config.limits.pids,
+            "timeout_s": self.config.limits.timeout,
+        }

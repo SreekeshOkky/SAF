@@ -1,0 +1,20 @@
+# An analyst that answers by writing Python and running it in a sandbox.
+# Run: export OPENAI_API_KEY=... && saf chat examples/sandboxed-python/config.yaml
+name: sales-analyst
+
+agent:
+  model: openai:gpt-5
+  instructions: |
+    You answer questions about the sales data in /data/sales.csv.
+    Always compute answers with the run_python tool; never guess numbers.
+    Reply with the number and one sentence.
+
+credentials:
+  openai: {env: OPENAI_API_KEY}   # read by the gateway only
+
+sandbox:
+  backend: docker                 # or: subprocess (bubblewrap, Linux only)
+  runtime: auto                   # gVisor when Docker has it
+  limits: {memory: 256m, cpus: 1, pids: 128, timeout: 30s, output: 64KiB}
+  mounts:
+    - {src: ./data, dst: /data}   # read-only, copied through the credential scrubber

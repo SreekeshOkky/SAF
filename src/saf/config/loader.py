@@ -1,0 +1,115 @@
+"""Load and validate ``config.yaml``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import ValidationError
+
+from ..providers import UNSUPPORTED_PROVIDERS, provider_of
+from .models import SAFConfig
+from .secrets import find_literal_secrets
+
+
+class ConfigError(Exception):
+    """The config file cannot be used. The message is meant for people."""
+
+
+@dataclass
+class Report:
+    config: SAFConfig
+    warnings: list[str] = field(default_factory=list)
+
+
+def _format_validation_error(err: ValidationError) -> str:
+    lines = []
+    for e in err.errors():
+        where = ".".join(str(p) for p in e["loc"]) or "(top level)"
+        lines.append(f"  {where}: {e['msg']}")
+    return "\n".join(lines)
+
+
+def parse_config(data: Any, base_dir: Path | None = None, check_credentials: bool = True) -> Report:
+    if not isinstance(data, dict):
+        raise ConfigError("config must be a mapping with at least an `agent:` block")
+
+    literal = find_literal_secrets(data)
+    if literal:
+        raise ConfigError(
+            "literal secrets are not allowed in the config; use {env: NAME} or {file: PATH}:\n"
+            + "\n".join(f"  {p}" for p in literal)
+        )
+
+    try:
+        config = SAFConfig.model_validate(data)
+    except ValidationError as e:
+        raise ConfigError("invalid config:\n" + _format_validation_error(e)) from e
+    config.base_dir = (base_dir or Path.cwd()).resolve()
+
+    try:
+        provider = provider_of(config.model_name)
+    except ValueError as e:
+        raise ConfigError(str(e)) from e
+    if provider in UNSUPPORTED_PROVIDERS:
+        raise ConfigError(
+            f"provider {provider!r} is not supported: {UNSUPPORTED_PROVIDERS[provider]}"
+        )
+    if config.provider not in config.upstreams():
+        raise ConfigError(
+            f"no upstream is known for provider {provider!r}; add it under gateway.upstreams"
+        )
+
+    # The agent block must be a valid Pydantic AI spec.
+    from pydantic_ai.agent.spec import AgentSpec
+
+    try:
+        AgentSpec.model_validate(config.agent)
+    except ValidationError as e:
+        raise ConfigError("invalid agent spec:\n" + _format_validation_error(e)) from e
+
+    report = Report(config=config)
+    upstream = config.upstreams()[config.provider]
+    cred = config.credential_for(config.provider)
+    if upstream.requires_key and cred is None:
+        raise ConfigError(
+            f"no credential for provider {config.provider!r}; add credentials.{config.provider}"
+        )
+    if check_credentials and cred is not None and not cred.is_available():
+        report.warnings.append(
+            f"credential for {config.provider!r} ({cred.describe()}) is not available right now; "
+            "the gateway will fail to start until it is"
+        )
+
+    if config.needs_executor and config.sandbox:
+        missing = [
+            str(config.resolve_path(m.src))
+            for m in config.sandbox.mounts
+            if not config.resolve_path(m.src).exists()
+        ]
+        if missing:
+            raise ConfigError(
+                "sandbox mount sources do not exist:\n" + "\n".join(f"  {p}" for p in missing)
+            )
+    if config.sandbox:
+        if config.sandbox.backend == "subprocess" and config.sandbox.allow_unsandboxed:
+            report.warnings.append(
+                "sandbox.allow_unsandboxed is on: without bubblewrap, code runs with your user's "
+                "access. Use it only for tests."
+            )
+    return report
+
+
+def load_config(path: str | Path, check_credentials: bool = True) -> Report:
+    path = Path(path)
+    try:
+        text = path.read_text()
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e}") from e
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{path} is not valid YAML: {e}") from e
+    return parse_config(data, base_dir=path.resolve().parent, check_credentials=check_credentials)
