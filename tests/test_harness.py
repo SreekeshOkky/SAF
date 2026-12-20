@@ -284,11 +284,11 @@ def comment_model():
 
 
 @pytest.fixture
-def gateway_socket(tmp_path, github_api):
+def gateway_socket(tmp_path, sock_dir, github_api):
     config, tools = tools_for(tmp_path, github_api)
     state = SessionState(enforce=True)
     app = create_app(config, keys={"github": "ghp_secret"}, state=state, tools=tools)
-    sock = tmp_path / "gw.sock"
+    sock = sock_dir / "gw.sock"
     with ServerThread(app, uds=str(sock)):
         yield config, sock, state, github_api[0]
 
