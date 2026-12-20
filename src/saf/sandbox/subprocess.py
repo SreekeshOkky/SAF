@@ -1,7 +1,8 @@
 """Subprocess backend: bubblewrap on Linux, for quick runs without Docker.
 
 It isolates the filesystem, network, PIDs and IPC with Linux namespaces and
-caps memory, CPU time and file size with rlimits. It shares the host kernel and
+caps memory, CPU time and file size with rlimits. ``/tmp`` is a tmpfs capped at
+``limits.tmp`` (bubblewrap 0.9 or newer is required for that). It shares the host kernel and
 has no PID-count limit, so prefer the Docker backend (with gVisor) for anything
 beyond local development.
 """
@@ -11,11 +12,12 @@ from __future__ import annotations
 import os
 import resource
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from ..config.models import SandboxConfig
+from ..config.models import SandboxConfig, parse_size
 from .base import RunResult, StagedMount, run_process
 from .docker import SandboxUnavailable
 
@@ -29,6 +31,15 @@ def _find_python() -> str:
         if os.path.exists(real) and real.startswith("/usr/"):
             return real
     raise SandboxUnavailable("no system python3 found under /usr")
+
+
+def _supports_tmpfs_size(bwrap: str) -> bool:
+    """``--size`` (cap a tmpfs) arrived in bubblewrap 0.9."""
+    try:
+        out = subprocess.run([bwrap, "--help"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "--size" in out.stdout + out.stderr
 
 
 class SubprocessBackend:
@@ -50,6 +61,11 @@ class SubprocessBackend:
         if self.bwrap is None and not self.config.allow_unsandboxed:
             raise SandboxUnavailable(
                 "bubblewrap (bwrap) is not installed; install it or use backend: docker"
+            )
+        if self.bwrap is not None and not _supports_tmpfs_size(self.bwrap):
+            raise SandboxUnavailable(
+                "this bubblewrap is too old to cap the size of /tmp (needs 0.9 or newer); "
+                "upgrade it or use backend: docker"
             )
         self.mode = "bwrap" if self.bwrap else "unsandboxed"
         self.python = _find_python() if self.bwrap else sys.executable
@@ -98,6 +114,8 @@ class SubprocessBackend:
             "/proc",
             "--dev",
             "/dev",
+            "--size",
+            str(parse_size(self.config.limits.tmp)),
             "--tmpfs",
             "/tmp",
             "--ro-bind",

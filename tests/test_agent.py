@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,24 @@ def test_filtered_env_drops_secrets(monkeypatch):
     env = filtered_env()
     assert "PATH" in env and env["SAF_DEBUG"] == "1"
     assert not {"ANTHROPIC_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"} & set(env)
+
+
+def test_filtered_env_drops_configured_credential_env_names(monkeypatch):
+    from saf.config import parse_config
+
+    config = parse_config(
+        {
+            "agent": {"model": "openai:gpt-5"},
+            "credentials": {"openai": {"env": "SAF_OPENAI_KEY"}, "groq": {"env": "LC_GROQ"}},
+        },
+        check_credentials=False,
+    ).config
+    monkeypatch.setenv("SAF_OPENAI_KEY", "sk-leak")
+    monkeypatch.setenv("SAF_ANYTHING", "x")
+    monkeypatch.setenv("LC_GROQ", "gsk-leak")
+    monkeypatch.setenv("DOCKER_AUTH_CONFIG", "{}")
+    env = filtered_env(config, ("DOCKER_HOST",))
+    assert not {"SAF_OPENAI_KEY", "SAF_ANYTHING", "LC_GROQ", "DOCKER_AUTH_CONFIG"} & set(env)
 
 
 def test_format_result():
@@ -93,3 +112,15 @@ def test_run_python_requires_executor(tmp_path):
     ).config
     with pytest.raises(ValueError, match="executor"):
         build_agent(config, tmp_path / "g.sock", None)
+
+
+def test_second_session_on_the_same_runtime_dir_is_refused(tmp_path):
+    from saf.runtime import _lock_runtime
+
+    first = _lock_runtime(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="another SAF session"):
+            _lock_runtime(tmp_path)
+    finally:
+        os.close(first)
+    os.close(_lock_runtime(tmp_path))  # free again once the first session ends

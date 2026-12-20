@@ -104,7 +104,7 @@ def build_agent(
     session_id = session_id or uuid.uuid4().hex[:12]
     spec = {k: v for k, v in config.agent.items() if k != "model"}
     tools: list[Tool[Any]] = []
-    if config.tools.run_python is not None and config.tools.run_python.enabled:
+    if config.run_python_enabled:
         if executor_socket is None:
             raise ValueError("run_python is enabled but no executor socket was given")
         tools.append(run_python_tool(config, executor_socket, session_id))

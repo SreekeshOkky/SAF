@@ -7,6 +7,8 @@ forwards the request to the upstream base URL below.
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
+
 from pydantic import BaseModel, ConfigDict
 
 # Header names an SDK might use to send a key. The gateway always removes these
@@ -15,6 +17,25 @@ AUTH_HEADERS = ("authorization", "x-api-key", "api-key", "x-goog-api-key")
 
 # Sent by the agent instead of a real key. It is not a secret.
 PLACEHOLDER_KEY = "saf-gateway-injects-the-real-key"
+
+# Request paths (relative to the upstream URL) that the gateway will attach a
+# key to by default: model inference and token counting, nothing account-level
+# such as files, fine-tuning, batches or admin endpoints.
+INFERENCE_PATHS = (
+    "chat/completions",
+    "*/chat/completions",
+    "responses",
+    "*/responses",
+    "embeddings",
+    "*/embeddings",
+    "v1/messages",
+    "v1/messages/count_tokens",
+    "*/models/*:generateContent",
+    "*/models/*:streamGenerateContent",
+    "*/models/*:countTokens",
+    "*/models/*:embedContent",
+    "*/models/*:batchEmbedContents",
+)
 
 
 class Upstream(BaseModel):
@@ -28,9 +49,48 @@ class Upstream(BaseModel):
     default_env: str | None = None
     """Environment variable used when ``credentials`` names no secret for this provider."""
     requires_key: bool = True
+    allowed_methods: list[str] = ["POST"]
+    """HTTP methods the gateway forwards. Anything else gets a 403."""
+    allowed_paths: list[str] = list(INFERENCE_PATHS)
+    """Glob patterns for the request path, relative to ``url``. Use ``["*"]`` to allow any."""
+
+    def allows(self, method: str, path: str) -> bool:
+        if method.upper() not in {m.upper() for m in self.allowed_methods}:
+            return False
+        segments = path.split("/")
+        if any(seg in ("", ".", "..") for seg in segments) or "%" in path or "\\" in path:
+            return False
+        return any(fnmatchcase(path, pattern) for pattern in self.allowed_paths)
 
     def auth_value(self, key: str) -> str:
         return f"{self.auth_scheme} {key}" if self.auth_scheme else key
+
+
+class UpstreamOverride(BaseModel):
+    """An ``Upstream`` as written under ``gateway.upstreams``: every field optional.
+
+    For a built-in provider only the fields given replace the built-in ones. A new
+    provider needs at least ``url``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str | None = None
+    auth_header: str | None = None
+    auth_scheme: str | None = None
+    default_env: str | None = None
+    requires_key: bool | None = None
+    allowed_methods: list[str] | None = None
+    allowed_paths: list[str] | None = None
+
+    def apply_to(self, base: Upstream | None) -> Upstream:
+        changes = self.model_dump(exclude_unset=True)
+        if base is None:
+            return Upstream.model_validate(changes)
+        if changes.get("requires_key") is False and "default_env" not in changes:
+            # A keyless self-hosted server must not receive the provider's real key.
+            changes["default_env"] = None
+        return Upstream.model_validate({**base.model_dump(), **changes})
 
 
 KNOWN_UPSTREAMS: dict[str, Upstream] = {

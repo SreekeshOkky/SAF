@@ -12,6 +12,7 @@ puts each one in its own hardened container.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import subprocess
@@ -26,18 +27,66 @@ from pathlib import Path
 import httpx
 
 from .config.models import SAFConfig
+from .providers import KNOWN_UPSTREAMS
 
-_BASE_ENV_ALLOW = ("PATH", "HOME", "LANG", "TERM", "TMPDIR", "TZ", "VIRTUAL_ENV", "PYTHONPATH")
-_BASE_ENV_PREFIX = ("LC_", "SAF_")
-_EXECUTOR_ENV_PREFIX = ("DOCKER_",)
+_BASE_ENV_ALLOW = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+    "SAF_DEBUG",
+)
+_BASE_ENV_PREFIX = ("LC_",)
+# Only what the docker CLI needs to find the daemon; not DOCKER_AUTH_CONFIG.
+_EXECUTOR_ENV_ALLOW = (
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+)
 
 # Unix socket paths are limited to about 104-108 bytes.
 _MAX_SOCKET_PATH = 100
 
 
-def filtered_env(extra_prefixes: tuple[str, ...] = ()) -> dict[str, str]:
-    prefixes = _BASE_ENV_PREFIX + extra_prefixes
-    return {k: v for k, v in os.environ.items() if k in _BASE_ENV_ALLOW or k.startswith(prefixes)}
+def secret_env_names(config: SAFConfig | None) -> set[str]:
+    """Every environment variable that may hold a key: never passed outside the gateway."""
+    names = {u.default_env for u in KNOWN_UPSTREAMS.values() if u.default_env}
+    if config is not None:
+        names |= {u.default_env for u in config.upstreams().values() if u.default_env}
+        names |= {ref.env for ref in config.credentials.values() if ref.env}
+    return names
+
+
+def filtered_env(
+    config: SAFConfig | None = None, extra_allow: tuple[str, ...] = ()
+) -> dict[str, str]:
+    allow = set(_BASE_ENV_ALLOW) | set(extra_allow)
+    secrets = secret_env_names(config)
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if (k in allow or k.startswith(_BASE_ENV_PREFIX)) and k not in secrets
+    }
+
+
+def _lock_runtime(runtime: Path) -> int:
+    """Hold an exclusive lock on ``runtime`` so two sessions never share its sockets."""
+    fd = os.open(runtime / "saf.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise RuntimeError(
+            f"another SAF session is running with runtime_dir {runtime}; stop it first, "
+            "or give this config a different runtime_dir"
+        ) from None
+    return fd
 
 
 @dataclass
@@ -47,6 +96,7 @@ class LocalStack:
     gateway_socket: Path
     executor_socket: Path | None
     processes: list[subprocess.Popen]
+    config: SAFConfig | None = None
 
     def agent_command(self, *args: str) -> list[str]:
         cmd = [
@@ -103,10 +153,12 @@ def _stop(processes: list[subprocess.Popen]) -> None:
 def local_stack(config: SAFConfig, config_path: Path) -> Iterator[LocalStack]:
     runtime = _runtime_dir(config)
     gateway_socket = runtime / "gateway.sock"
-    executor_socket = runtime / "executor.sock" if config.sandbox else None
+    executor_socket = runtime / "executor.sock" if config.needs_executor else None
     processes: list[subprocess.Popen] = []
+    lock = _lock_runtime(runtime)
     try:
-        for sock in (gateway_socket, executor_socket):
+        # Sockets left by a session that crashed; no live session holds the lock.
+        for sock in (gateway_socket, runtime / "executor.sock"):
             if sock is not None and sock.exists():
                 sock.unlink()
 
@@ -142,17 +194,18 @@ def local_stack(config: SAFConfig, config_path: Path) -> Iterator[LocalStack]:
                 ],
                 stdout=log.open("w"),
                 stderr=subprocess.STDOUT,
-                env=filtered_env(_EXECUTOR_ENV_PREFIX),
+                env=filtered_env(config, _EXECUTOR_ENV_ALLOW),
             )
             processes.append(executor)
             # The first start may pull the sandbox image.
             _wait_healthy(executor_socket, executor, "executor", log, timeout=300)
 
-        yield LocalStack(config_path, runtime, gateway_socket, executor_socket, processes)
+        yield LocalStack(config_path, runtime, gateway_socket, executor_socket, processes, config)
     finally:
         _stop(processes)
+        os.close(lock)
 
 
 def run_agent_process(stack: LocalStack, *args: str) -> int:
     """Run the agent in its own process with a key-free environment."""
-    return subprocess.call(stack.agent_command(*args), env=filtered_env())
+    return subprocess.call(stack.agent_command(*args), env=filtered_env(stack.config))

@@ -83,11 +83,17 @@ def parse_config(data: Any, base_dir: Path | None = None, check_credentials: boo
             "the gateway will fail to start until it is"
         )
 
+    if config.needs_executor and config.sandbox:
+        missing = [
+            str(config.resolve_path(m.src))
+            for m in config.sandbox.mounts
+            if not config.resolve_path(m.src).exists()
+        ]
+        if missing:
+            raise ConfigError(
+                "sandbox mount sources do not exist:\n" + "\n".join(f"  {p}" for p in missing)
+            )
     if config.sandbox:
-        for m in config.sandbox.mounts:
-            src = config.resolve_path(m.src)
-            if not src.exists():
-                report.warnings.append(f"mount source {src} does not exist")
         if config.sandbox.backend == "subprocess" and config.sandbox.allow_unsandboxed:
             report.warnings.append(
                 "sandbox.allow_unsandboxed is on: without bubblewrap, code runs with your user's "

@@ -119,7 +119,9 @@ def create_app(config: SAFConfig, executor: Executor | None = None) -> FastAPI:
     async def run_job(job: Job):
         try:
             return await executor.run(job)
-        except ValueError as e:  # e.g. a mount that looks like a credential file
+        except ValueError as e:  # a missing mount, or one that looks like a credential file
             return JSONResponse({"error": str(e)}, 400)
+        except OSError as e:  # staging a mount failed (permissions, disk full, ...)
+            return JSONResponse({"error": f"could not stage the sandbox inputs: {e}"}, 400)
 
     return app

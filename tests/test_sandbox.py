@@ -56,6 +56,48 @@ def test_scrub_drops_credentials_and_links(tmp_path):
     assert not (out / "link").exists()
 
 
+def test_scrub_catches_more_credential_files(tmp_path):
+    src = tmp_path / "home"
+    (src / ".config" / "gcloud").mkdir(parents=True)
+    (src / ".config" / "gcloud" / "credentials.db").write_text("x")
+    (src / ".config" / "gh").mkdir()
+    (src / ".config" / "gh" / "hosts.yml").write_text("token")
+    (src / ".config" / "app").mkdir()
+    (src / ".config" / "app" / "settings.toml").write_text("ok")
+    (src / ".envrc").write_text("export KEY=1")
+    (src / ".ENV").write_text("KEY=1")
+    (src / "SERVER.PEM").write_text("pem")
+    (src / ".AWS").mkdir()
+    (src / ".AWS" / "config").write_text("x")
+    out = stage_mount(src, tmp_path / "staging", 0, scrub=True)
+    assert (out / ".config" / "app" / "settings.toml").exists()
+    for gone in (".config/gcloud", ".config/gh", ".envrc", ".ENV", "SERVER.PEM", ".AWS"):
+        assert not (out / gone).exists(), gone
+
+
+@pytest.mark.parametrize("inner", [".aws", ".ssh", ".config/gcloud", ".aws/sub"])
+def test_scrub_refuses_a_credential_directory_as_the_mount(tmp_path, inner):
+    src = tmp_path / inner
+    src.mkdir(parents=True)
+    (src / "credentials").write_text("aws")
+    (src / "config").write_text("x")
+    with pytest.raises(ValueError, match="holds credentials"):
+        stage_mount(src, tmp_path / "staging", 0, scrub=True)
+
+
+def test_scrub_refuses_a_file_inside_a_credential_directory(tmp_path):
+    (tmp_path / ".aws").mkdir()
+    (tmp_path / ".aws" / "config").write_text("x")
+    with pytest.raises(ValueError, match="holds credentials"):
+        stage_mount(tmp_path / ".aws" / "config", tmp_path / "staging", 0, scrub=True)
+
+
+@pytest.mark.parametrize("scrub", [True, False])
+def test_missing_mount_source_is_a_clear_error(tmp_path, scrub):
+    with pytest.raises(ValueError, match="does not exist"):
+        stage_mount(tmp_path / "nope", tmp_path / "staging", 0, scrub=scrub)
+
+
 def test_scrub_refuses_a_credential_file_mount(tmp_path):
     key = tmp_path / "id_rsa"
     key.write_text("x")
@@ -143,6 +185,18 @@ class TestIsolation:
         code = "import os; print(sorted(os.environ))"
         r = await _make(kind).run(script(tmp_path, code), [])
         assert "ANTHROPIC_API_KEY" not in r.stdout
+
+    async def test_tmp_is_size_capped(self, kind, tmp_path):
+        code = (
+            "try:\n"
+            "    for i in range(50):\n"
+            "        open(f'/tmp/f{i}', 'wb').write(b'x' * 500_000)\n"
+            "    print('tmp unbounded')\n"
+            "except OSError as e:\n"
+            "    print('tmp full', i)\n"
+        )
+        r = await _make(kind, tmp="2m").run(script(tmp_path, code), [])
+        assert "tmp full" in r.stdout, r
 
     async def test_timeout(self, kind, tmp_path):
         r = await _make(kind, timeout=2).run(script(tmp_path, "while True: pass"), [])

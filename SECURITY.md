@@ -10,7 +10,7 @@ An agent's actions come from the model, and the model reads content you don't co
 
 | Asset | How SAF protects it |
 | --- | --- |
-| Model and service API keys | Held only by the gateway. The agent uses a placeholder key; the gateway strips agent auth headers and adds the real key. |
+| Model and service API keys | Held only by the gateway. The agent uses a placeholder key; the gateway strips agent auth headers and adds the real key, and only to inference endpoints, so a compromised agent cannot use it for files, fine-tuning or account APIs. |
 | Your machine | Model-written code runs only in a sandbox with no network, a read-only root, dropped capabilities, and memory, CPU, PID and time limits. gVisor is used when available. |
 | Your files | Sandboxes see only the mounts you list, read-only. Mounted folders are copied without credential files and symlinks. |
 | Docker | Only the executor talks to Docker. The agent cannot start containers. |
@@ -22,14 +22,15 @@ An agent's actions come from the model, and the model reads content you don't co
 
 The gateway, executor and agent are separate processes started by `saf run` or `saf chat`.
 
-- Keys are never in the agent's or executor's environment, and the agent never reads a secret reference.
+- Keys are never in the agent's or executor's environment, and the agent never reads a secret reference. Those two processes get an allowlisted environment, and every variable named in `credentials` or used as a provider's key variable is removed from it.
+- Each `runtime_dir` is locked while a session runs, so a second session on the same config is refused instead of taking over the first one's sockets.
 - Model-written code runs in a real sandbox (Docker or bubblewrap), so it cannot read your keys, your home directory, or the network.
 - **Limit:** all three processes run as your user. Code that compromised the *agent process itself* (not the sandbox) could read the gateway's memory or files your user can read. The agent process does not execute model-written code, so this needs a bug in SAF, Pydantic AI or a dependency. Use the `compose` profile (Phase 1) when that matters.
 - **Limit:** the agent process has your machine's network. Pydantic AI capabilities that fetch URLs or start MCP servers run in the agent process with that access. Phase 1 puts the agent on a network with no internet route.
 
 ### `subprocess` sandbox backend
 
-Uses bubblewrap namespaces and rlimits. It shares the host kernel and has no PID-count limit. Prefer the Docker backend, ideally with gVisor, for anything beyond local development. `allow_unsandboxed: true` turns the sandbox off and exists only for tests.
+Uses bubblewrap namespaces and rlimits, and needs bubblewrap 0.9 or newer so `/tmp` can be size-capped. It shares the host kernel, has no PID-count limit, and its `/tmp` is not `noexec`. Prefer the Docker backend, ideally with gVisor, for anything beyond local development. `allow_unsandboxed: true` turns the sandbox off and exists only for tests.
 
 ### Without gVisor
 

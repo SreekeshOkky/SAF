@@ -12,13 +12,17 @@ from typing import Protocol
 
 from ..config.models import SandboxConfig
 
-# Files dropped when a mount is copied with `scrub: true`. Taken from the
+# Files dropped when a mount is copied with `scrub: true`. Started from the
 # Anthropic secure deployment guide's list of files that leak credentials.
+# Matched case-insensitively against each file name.
 SCRUB_PATTERNS = (
     ".env",
     ".env.*",
     "*.env",
+    ".envrc",
     ".git-credentials",
+    ".pgpass",
+    ".boto",
     ".netrc",
     ".npmrc",
     ".pypirc",
@@ -32,8 +36,53 @@ SCRUB_PATTERNS = (
     "*-service-account.json",
     "application_default_credentials.json",
     "credentials.json",
+    "credentials",  # ~/.aws/credentials and similar
+    "credentials.db",  # gcloud
+    "access_tokens.db",  # gcloud
+    "*.keystore",
+    "*.jks",
+    "*.kdbx",
 )
-SCRUB_DIRS = (".aws", ".azure", ".gcloud", ".kube", ".docker", ".ssh", ".gnupg", ".git")
+# Directories dropped whole, matched case-insensitively against the directory name.
+SCRUB_DIRS = (
+    ".aws",
+    ".azure",
+    ".gcloud",
+    ".kube",
+    ".docker",
+    ".ssh",
+    ".gnupg",
+    ".git",
+    ".password-store",
+    ".terraform.d",
+)
+# Directories dropped when they sit directly under a `.config` directory.
+SCRUB_CONFIG_DIRS = ("gcloud", "gh", "hub", "doctl", "op", "rclone", "1password")
+
+
+def _is_secret_dir(parent: str, name: str) -> bool:
+    lowered = name.lower()
+    if lowered in SCRUB_DIRS:
+        return True
+    return os.path.basename(parent.rstrip(os.sep)).lower() == ".config" and (
+        lowered in SCRUB_CONFIG_DIRS
+    )
+
+
+def _is_secret_file(name: str) -> bool:
+    lowered = name.lower()
+    return any(fnmatch.fnmatchcase(lowered, pat) for pat in SCRUB_PATTERNS)
+
+
+def _secret_ancestor(path: Path) -> Path | None:
+    """The first directory in ``path`` (itself included) that the scrubber would drop."""
+    parts = path.parts
+    for i in range(1, len(parts)):
+        if i == len(parts) - 1 and not path.is_dir():
+            break  # the last part is a file; checked by name instead
+        if _is_secret_dir(parts[i - 1], parts[i]):
+            return Path(*parts[: i + 1])
+    return None
 
 
 @dataclass
@@ -75,22 +124,32 @@ def _scrub_ignore(directory: str, names: list[str]) -> set[str]:
         full = os.path.join(directory, name)
         if os.path.islink(full):
             dropped.add(name)  # a link could point outside the mount
-        elif os.path.isdir(full) and name in SCRUB_DIRS:
-            dropped.add(name)
-        elif any(fnmatch.fnmatch(name, pat) for pat in SCRUB_PATTERNS):
+        elif os.path.isdir(full):
+            if _is_secret_dir(directory, name):
+                dropped.add(name)
+        elif _is_secret_file(name):
             dropped.add(name)
     return dropped
 
 
 def stage_mount(src: Path, staging_root: Path, index: int, scrub: bool) -> Path:
-    """Return the host path to mount. With ``scrub``, a filtered copy under ``staging_root``."""
+    """Return the host path to mount. With ``scrub``, a filtered copy under ``staging_root``.
+
+    Raises ``ValueError`` for a missing source or one that is itself a credential path.
+    """
+    if not src.exists():
+        # Docker would otherwise create the missing directory on the host, as root.
+        raise ValueError(f"mount source {src} does not exist")
     if not scrub:
         return src
+    secret = _secret_ancestor(src.resolve())
+    if secret is not None:
+        raise ValueError(f"{src} is inside {secret}, which holds credentials, and was not mounted")
     target = staging_root / f"mount-{index}"
     if src.is_dir():
         shutil.copytree(src, target, symlinks=True, ignore=_scrub_ignore)
     else:
-        if src.name in _scrub_ignore(str(src.parent), [src.name]):
+        if _is_secret_file(src.name):
             raise ValueError(f"{src} looks like a credential file and was not mounted")
         target.mkdir(parents=True)
         shutil.copy2(src, target / src.name)

@@ -73,7 +73,9 @@ async def test_query_string_key_is_dropped(tmp_path, upstream):
     app = create_app(
         make_config(tmp_path, "google:gemini-3-pro"), keys={"google": "g-key"}, transport=transport
     )
-    await call(app, "POST", "/llm/google/v1beta/models/x:generate?key=leak&alt=sse", json={})
+    await call(
+        app, "POST", "/llm/google/v1beta/models/x:streamGenerateContent?key=leak&alt=sse", json={}
+    )
     assert "key" not in seen[0].url.params
     assert seen[0].url.params["alt"] == "sse"
     assert seen[0].headers["x-goog-api-key"] == "g-key"
@@ -83,7 +85,77 @@ async def test_unknown_provider_and_missing_key(tmp_path, upstream):
     _, transport = upstream
     app = create_app(make_config(tmp_path), keys={"anthropic": "k"}, transport=transport)
     assert (await call(app, "POST", "/llm/nope/x")).status_code == 404
-    assert (await call(app, "POST", "/llm/openai/x")).status_code == 403
+    assert (await call(app, "POST", "/llm/openai/chat/completions")).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("DELETE", "/llm/openai/files/file-123"),
+        ("POST", "/llm/openai/fine_tuning/jobs"),
+        ("GET", "/llm/openai/chat/completions"),
+        ("POST", "/llm/openai/organization/admin_api_keys"),
+        ("POST", "/llm/openai/files/%2E%2E/chat/completions"),
+        ("POST", "/llm/anthropic/v1/organizations/x/api_keys"),
+    ],
+)
+async def test_key_is_only_attached_to_inference_endpoints(tmp_path, upstream, method, path):
+    seen, transport = upstream
+    config = make_config(tmp_path, "openai:gpt-5", credentials={"anthropic": {"env": "A"}})
+    app = create_app(config, keys={"openai": "sk-o", "anthropic": "sk-a"}, transport=transport)
+    r = await call(app, method, path)
+    assert r.status_code == 403
+    assert seen == []
+
+
+async def test_allowed_paths_can_be_opened_up(tmp_path, upstream):
+    seen, transport = upstream
+    config = make_config(
+        tmp_path,
+        "openai:gpt-5",
+        gateway={"upstreams": {"openai": {"allowed_paths": ["*"], "allowed_methods": ["GET"]}}},
+    )
+    app = create_app(config, keys={"openai": "sk-o"}, transport=transport)
+    assert (await call(app, "GET", "/llm/openai/models")).status_code == 200
+    assert str(seen[0].url) == "https://api.openai.com/v1/models"
+
+
+async def test_url_only_override_keeps_builtin_auth(tmp_path, upstream):
+    seen, transport = upstream
+    config = make_config(
+        tmp_path, gateway={"upstreams": {"anthropic": {"url": "https://proxy.internal"}}}
+    )
+    upstream_cfg = config.upstreams()["anthropic"]
+    assert (upstream_cfg.auth_header, upstream_cfg.auth_scheme) == ("x-api-key", None)
+    assert upstream_cfg.default_env == "ANTHROPIC_API_KEY"
+    app = create_app(config, keys={"anthropic": "sk-a"}, transport=transport)
+    await call(app, "POST", "/llm/anthropic/v1/messages", json={})
+    assert str(seen[0].url) == "https://proxy.internal/v1/messages"
+    assert seen[0].headers["x-api-key"] == "sk-a"
+    assert "authorization" not in seen[0].headers
+
+
+def test_keyless_override_starts_without_and_never_gets_the_real_key(tmp_path, monkeypatch):
+    config = make_config(
+        tmp_path,
+        "openai:local-model",
+        gateway={"upstreams": {"openai": {"url": "http://llm.internal/v1", "requires_key": False}}},
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert resolve_keys(config) == {}
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-real-openai")
+    assert resolve_keys(config) == {}  # the self-hosted server is not sent OpenAI's key
+
+
+def test_keyless_upstream_with_explicit_credential_still_fails_fast(tmp_path, monkeypatch):
+    config = make_config(
+        tmp_path,
+        "ollama:llama4",
+        credentials={"ollama": {"env": "SAF_TEST_OLLAMA_KEY"}},
+    )
+    monkeypatch.delenv("SAF_TEST_OLLAMA_KEY", raising=False)
+    with pytest.raises(Exception, match="SAF_TEST_OLLAMA_KEY"):
+        resolve_keys(config)
 
 
 async def test_audit_log_records_requests_without_keys(tmp_path, upstream):

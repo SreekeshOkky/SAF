@@ -32,6 +32,50 @@ def test_run_python_alone_adds_default_sandbox():
     assert config.sandbox is not None
 
 
+def test_run_python_false_survives_a_sandbox_block(tmp_path):
+    config = parse_config(
+        {**MINIMAL, "sandbox": {"backend": "subprocess"}, "tools": {"run_python": False}},
+        check_credentials=False,
+    ).config
+    assert not config.run_python_enabled
+    assert not config.needs_executor
+
+
+def test_disabled_run_python_needs_no_sandbox():
+    config = parse_config(
+        {**MINIMAL, "tools": {"run_python": {"enabled": False}}}, check_credentials=False
+    ).config
+    assert config.sandbox is None
+    assert not config.needs_executor
+
+
+def test_provider_aliases_in_maps_are_canonicalized():
+    config = parse_config(
+        {
+            "agent": {"model": "google-gla:gemini-3-pro"},
+            "credentials": {"google-gla": {"env": "MY_GEMINI_KEY"}},
+            "gateway": {"upstreams": {"openai-chat": {"url": "http://llm.internal/v1"}}},
+        },
+        check_credentials=False,
+    ).config
+    assert config.credential_for("google") == SecretRef(env="MY_GEMINI_KEY")
+    assert config.upstreams()["openai"].url == "http://llm.internal/v1"
+
+
+def test_alias_and_canonical_name_together_are_rejected():
+    with pytest.raises(ConfigError, match="twice"):
+        parse_config(
+            {**MINIMAL, "credentials": {"google": {"env": "A"}, "google-gla": {"env": "B"}}},
+            check_credentials=False,
+        )
+
+
+def test_missing_mount_source_is_a_config_error(tmp_path):
+    data = {**MINIMAL, "sandbox": {"mounts": [{"src": "./nope", "dst": "/data"}]}}
+    with pytest.raises(ConfigError, match="do not exist"):
+        parse_config(data, base_dir=tmp_path, check_credentials=False)
+
+
 def test_run_python_cannot_leave_the_sandbox():
     with pytest.raises(ConfigError, match="always runs in the sandbox"):
         parse_config({**MINIMAL, "tools": {"run_python": {"sandbox": False}}})

@@ -65,12 +65,12 @@ def validate(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
     typer.echo(
         f"  key:      {cred.describe() if cred else 'none needed'} (read by the gateway only)"
     )
-    if config.sandbox:
+    if config.needs_executor:
         s = config.sandbox
         typer.echo(f"  sandbox:  {s.backend}, runtime {s.runtime}, image {s.image}, network none")
         for m in s.mounts:
             typer.echo(f"  mount:    {m.src} -> {m.dst} (ro{', scrubbed' if s.scrub else ''})")
-    tools = [n for n, v in config.tools if v is not None]
+    tools = [n for n, v in config.tools if v is not None and v.enabled]
     typer.echo(f"  tools:    {', '.join(tools) or 'none'}")
 
 
@@ -117,7 +117,8 @@ def doctor(path: Path | None = typer.Argument(None)):
             good = cred.is_available()
             ok &= good
             line(good, f"credential for {config.provider} ({cred.describe()})")
-        if config.sandbox and config.sandbox.backend == "docker" and not shutil.which("docker"):
+        needs_docker = config.needs_executor and config.sandbox.backend == "docker"
+        if needs_docker and not shutil.which("docker"):
             ok = False
             line(False, "config uses the docker backend but docker is not installed")
     raise typer.Exit(0 if ok else 1)

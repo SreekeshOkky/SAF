@@ -26,7 +26,7 @@ credentials:
   openai: {file: /run/secrets/openai_key}
 ```
 
-If a provider has no entry, SAF uses its usual environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, ...). Any literal string under a key ending in `api_key`, `token`, `password`, `secret` or `private_key`, anywhere in the file, is rejected.
+Provider aliases such as `google-gla` or `openai-chat` are read as their provider (`google`, `openai`). If a provider has no entry, SAF uses its usual environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, ...). Any literal string under a key ending in `api_key`, `token`, `password`, `secret` or `private_key`, anywhere in the file, is rejected.
 
 ## `sandbox`
 
@@ -45,9 +45,9 @@ If a provider has no entry, SAF uses its usual environment variable (`ANTHROPIC_
 | `limits.pids` | `128` | Processes and threads (docker backend). |
 | `limits.timeout` | `30s` | Wall-clock limit for the code. |
 | `limits.output` | `1MiB` | Bytes kept from stdout and from stderr. |
-| `limits.tmp` | `64m` | Size of the writable, `noexec` `/tmp`. |
-| `mounts` | `[]` | `{src, dst}` pairs, always read-only. `src` is relative to the config file. |
-| `scrub` | `true` | Copy mounts without credential files and symlinks. With `false`, `src` is bind-mounted as is and must be readable by `user`. |
+| `limits.tmp` | `64m` | Size of the writable `/tmp` (a tmpfs, so it counts against host memory). It is also `noexec` on the docker backend. The subprocess backend needs bubblewrap 0.9 or newer to cap it. |
+| `mounts` | `[]` | `{src, dst}` pairs, always read-only. `src` is relative to the config file and must exist. |
+| `scrub` | `true` | Copy mounts without credential files (`.env`, `.envrc`, `*.pem`, `credentials`, ...), credential folders (`.aws`, `.ssh`, `.config/gcloud`, `.config/gh`, ...) and symlinks, matching names case-insensitively. A mount that is itself inside a credential folder is refused. With `false`, `src` is bind-mounted as is and must be readable by `user`. |
 | `allow_unsandboxed` | `false` | Let the subprocess backend run without bubblewrap. Tests only. |
 
 ## `tools`
@@ -57,16 +57,20 @@ tools:
   run_python: true                 # or {description: "extra words for the model"}
 ```
 
-`run_python` is on whenever `sandbox` is set. It always runs in the sandbox.
+`run_python` is on whenever `sandbox` is set, unless you turn it off with `run_python: false` (or `{enabled: false}`); then no executor starts. It always runs in the sandbox.
 
 ## `gateway`
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `upstreams` | built in | Add or override a provider: `{url, auth_header, auth_scheme, default_env, requires_key}`. |
+| `upstreams` | built in | Add or override a provider: `{url, auth_header, auth_scheme, default_env, requires_key, allowed_methods, allowed_paths}`. For a built-in provider, only the fields you give change. A new provider needs `url`. |
 | `audit.sink` | `jsonl` | `jsonl`, `stdout` or `none`. |
 | `audit.path` | `./var/audit` | Folder for `gateway.jsonl` and `executor.jsonl`. |
 | `timeout` | `600s` | Upstream request timeout. |
+
+The gateway attaches a key only to inference requests: `POST` to paths such as `chat/completions`, `responses`, `embeddings`, `v1/messages` and Gemini's `models/*:generateContent`. Anything else (files, fine-tuning, batches, admin APIs) gets a 403. To allow more, set `allowed_paths` (glob patterns relative to `url`, `["*"]` for any) and `allowed_methods`.
+
+With `requires_key: false`, a built-in provider no longer falls back to its usual environment variable, so a self-hosted server never receives your real provider key.
 
 Example: a self-hosted OpenAI-compatible server.
 

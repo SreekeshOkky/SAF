@@ -15,7 +15,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ..providers import KNOWN_UPSTREAMS, Upstream, canonical_provider, provider_of
+from ..providers import (
+    KNOWN_UPSTREAMS,
+    Upstream,
+    UpstreamOverride,
+    canonical_provider,
+    provider_of,
+)
 from .secrets import SecretRef
 
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgKMG]i?[bB]?|[bB])?\s*$")
@@ -58,6 +64,21 @@ def parse_duration(value: float | int | str) -> float:
         raise ValueError(f"cannot read duration {value!r}; use forms like 30s, 500ms or 2m")
     number, unit = match.groups()
     return float(number) * {"ms": 0.001, "s": 1, "m": 60, None: 1}[unit]
+
+
+def _canonical_keys(v: Any, what: str) -> Any:
+    """Key a provider map by canonical provider name (``google-gla`` -> ``google``)."""
+    if not isinstance(v, dict):
+        return v
+    out: dict[str, Any] = {}
+    for name, value in v.items():
+        canonical = canonical_provider(str(name))
+        if canonical in out:
+            raise ValueError(
+                f"{what} names provider {canonical!r} twice (as {name!r} and an alias); keep one"
+            )
+        out[canonical] = value
+    return out
 
 
 class _Strict(BaseModel):
@@ -139,6 +160,7 @@ class RunPythonTool(_Strict):
 
 class ToolsConfig(_Strict):
     run_python: RunPythonTool | None = None
+    """``None`` means not set: a ``sandbox:`` block then turns it on."""
 
     @field_validator("run_python", mode="before")
     @classmethod
@@ -146,7 +168,7 @@ class ToolsConfig(_Strict):
         if v is True:
             return {}
         if v is False:
-            return None
+            return {"enabled": False}  # an explicit opt-out survives the defaults
         if isinstance(v, dict) and v.pop("sandbox", True) is not True:
             raise ValueError(
                 "run_python always runs in the sandbox; `sandbox: false` is not allowed"
@@ -160,15 +182,28 @@ class AuditConfig(_Strict):
 
 
 class GatewayConfig(_Strict):
-    upstreams: dict[str, Upstream] = Field(default_factory=dict)
-    """Extra or overridden upstreams, for example a self-hosted OpenAI-compatible server."""
+    upstreams: dict[str, UpstreamOverride] = Field(default_factory=dict)
+    """Extra or overridden upstreams, for example a self-hosted OpenAI-compatible server.
+    For a built-in provider, only the fields given change."""
     audit: AuditConfig = Field(default_factory=AuditConfig)
     timeout: float = 600.0
+
+    @field_validator("upstreams", mode="before")
+    @classmethod
+    def _canonical(cls, v: Any) -> Any:
+        return _canonical_keys(v, "gateway.upstreams")
 
     @field_validator("timeout", mode="before")
     @classmethod
     def _duration(cls, v: Any) -> float:
         return parse_duration(v)
+
+    @model_validator(mode="after")
+    def _new_upstreams_have_url(self) -> GatewayConfig:
+        for name, override in self.upstreams.items():
+            if name not in KNOWN_UPSTREAMS and override.url is None:
+                raise ValueError(f"gateway.upstreams.{name} is a new provider and needs a `url`")
+        return self
 
 
 class SAFConfig(_Strict):
@@ -184,6 +219,11 @@ class SAFConfig(_Strict):
 
     # Set by the loader; not part of the file.
     base_dir: Path = Field(default=Path("."), exclude=True)
+
+    @field_validator("credentials", mode="before")
+    @classmethod
+    def _canonical_credentials(cls, v: Any) -> Any:
+        return _canonical_keys(v, "credentials")
 
     @field_validator("sandbox", mode="before")
     @classmethod
@@ -215,9 +255,18 @@ class SAFConfig(_Strict):
         # `sandbox: true` alone gives the agent run_python.
         if self.sandbox is not None and self.tools.run_python is None:
             self.tools.run_python = RunPythonTool()
-        if self.tools.run_python is not None and self.sandbox is None:
+        if self.run_python_enabled and self.sandbox is None:
             self.sandbox = SandboxConfig()
         return self
+
+    @property
+    def run_python_enabled(self) -> bool:
+        return self.tools.run_python is not None and self.tools.run_python.enabled
+
+    @property
+    def needs_executor(self) -> bool:
+        """The executor (and so Docker or bubblewrap) is needed only for sandboxed tools."""
+        return self.sandbox is not None and self.run_python_enabled
 
     # ---- derived values -------------------------------------------------
 
@@ -235,12 +284,10 @@ class SAFConfig(_Strict):
         return canonical_provider(provider_of(self.model_name))
 
     def upstreams(self) -> dict[str, Upstream]:
+        """Built-in upstreams with the config's overrides merged in field by field."""
         merged = dict(KNOWN_UPSTREAMS)
         for name, override in self.gateway.upstreams.items():
-            known = KNOWN_UPSTREAMS.get(name)
-            if known is not None and override.default_env is None:
-                override = override.model_copy(update={"default_env": known.default_env})
-            merged[name] = override
+            merged[name] = override.apply_to(KNOWN_UPSTREAMS.get(name))
         return merged
 
     def credential_for(self, provider: str) -> SecretRef | None:

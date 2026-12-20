@@ -21,8 +21,8 @@ def test_saf_run_end_to_end(tmp_path):
         "  model: anthropic:claude-sonnet-5-5\n"
         f"sandbox: {{backend: {backend}}}\n"
         "gateway:\n"
-        f"  upstreams: {{anthropic: {{url: 'http://127.0.0.1:{port}', "
-        "auth_header: x-api-key, auth_scheme: null}}\n"
+        # Only the URL: the built-in Anthropic auth (x-api-key) must carry over.
+        f"  upstreams: {{anthropic: {{url: 'http://127.0.0.1:{port}'}}}}\n"
     )
     env = {**os.environ, "ANTHROPIC_API_KEY": "sk-e2e-real-key"}
     with ServerThread(fake, port=port):

@@ -1,6 +1,7 @@
 """The gateway: the only SAF process that holds credentials.
 
-It exposes ``/llm/<provider>/<path>``. The agent's provider SDK sends its
+It exposes ``/llm/<provider>/<path>`` for the inference paths each upstream
+allows (``Upstream.allowed_paths``). The agent's provider SDK sends its
 normal request there with a placeholder key. The gateway removes every auth
 header, adds the real key for that provider, forwards the request to the
 upstream, streams the answer back, and writes an audit record.
@@ -19,6 +20,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..audit import AuditLog
 from ..config.models import SAFConfig
+from ..config.secrets import SecretError
 from ..providers import AUTH_HEADERS, Upstream, canonical_provider
 
 # Hop-by-hop headers (RFC 9110) and headers httpx recomputes.
@@ -48,14 +50,26 @@ def resolve_keys(config: SAFConfig) -> dict[str, str]:
     """Read every credential the config needs. Fails fast if one is missing."""
     keys: dict[str, str] = {}
     providers = {config.provider, *(canonical_provider(p) for p in config.credentials)}
+    upstreams = config.upstreams()
     for provider in providers:
-        upstream = config.upstreams().get(provider)
+        upstream = upstreams.get(provider)
         ref = config.credential_for(provider)
         if ref is None:
             if upstream is not None and upstream.requires_key:
                 raise RuntimeError(f"no credential configured for provider {provider!r}")
             continue
-        keys[provider] = ref.resolve()
+        try:
+            keys[provider] = ref.resolve()
+        except SecretError:
+            # A keyless upstream (a local server) runs without a key unless the
+            # config names one explicitly in `credentials`.
+            if (
+                upstream is not None
+                and not upstream.requires_key
+                and (provider not in config.credentials)
+            ):
+                continue
+            raise
     return keys
 
 
@@ -101,6 +115,18 @@ def create_app(
         if upstream is None:
             audit.write("llm.denied", id=request_id, provider=provider, reason="unknown provider")
             return JSONResponse({"error": f"provider {provider!r} is not configured"}, 404)
+        if not upstream.allows(request.method, path):
+            audit.write(
+                "llm.denied",
+                id=request_id,
+                provider=provider,
+                method=request.method,
+                path="/" + path,
+                reason="path not allowed",
+            )
+            return JSONResponse(
+                {"error": f"{request.method} /{path} is not an allowed {provider} endpoint"}, 403
+            )
         key = keys.get(provider)
         if upstream.requires_key and not key:
             audit.write("llm.denied", id=request_id, provider=provider, reason="no credential")
