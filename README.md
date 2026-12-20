@@ -55,6 +55,66 @@ uv run saf run "What is the 50th prime?" -c config.yaml
 
 The [examples](examples/) folder has a minimal agent, a sales analyst that computes answers over a mounted CSV, and an agent on a local Ollama model.
 
+## Supported models
+
+Use your own account with any of these providers. Put the provider's prefix in front of the model name (for example `anthropic:claude-sonnet-5-5`) and set its key in your environment. Only the gateway reads the key.
+
+| Provider | Model prefix | Key variable | Notes |
+| --- | --- | --- | --- |
+| Anthropic | `anthropic:` | `ANTHROPIC_API_KEY` | |
+| OpenAI | `openai:` or `openai-chat:` | `OPENAI_API_KEY` | `openai:` uses the Responses API, `openai-chat:` uses Chat Completions |
+| Google Gemini | `google:` | `GOOGLE_API_KEY` | Gemini API keys from Google AI Studio |
+| Z.ai (GLM) | `zai:` | `ZAI_API_KEY` | |
+| xAI (Grok) | `xai:` | `XAI_API_KEY` | Through xAI's OpenAI-compatible API |
+| Moonshot (Kimi) | `moonshotai:` | `MOONSHOTAI_API_KEY` | |
+| Groq | `groq:` | `GROQ_API_KEY` | Install the extra: `uv sync --extra groq` |
+| Mistral | `mistral:` | `MISTRAL_API_KEY` | Install the extra: `uv sync --extra mistral` |
+| OpenRouter | `openrouter:` | `OPENROUTER_API_KEY` | |
+| DeepSeek | `deepseek:` | `DEEPSEEK_API_KEY` | |
+| Together | `together:` | `TOGETHER_API_KEY` | |
+| Fireworks | `fireworks:` | `FIREWORKS_API_KEY` | |
+| Cerebras | `cerebras:` | `CEREBRAS_API_KEY` | |
+| Ollama | `ollama:` | none | Local models on `http://localhost:11434` |
+
+Not supported yet: AWS Bedrock and Google Vertex AI, which sign requests with your cloud account instead of an API key.
+
+### Use a different key source
+
+By default SAF reads the variable in the table. To use another variable, or a file such as a Docker or Kubernetes secret, add a `credentials` entry. Literal keys in the file are rejected.
+
+```yaml
+credentials:
+  anthropic: {env: MY_TEAM_ANTHROPIC_KEY}
+  openai: {file: /run/secrets/openai_key}
+```
+
+### Add a provider
+
+Any provider with an OpenAI-compatible API works without code changes. Give it a name, point the gateway at its URL, and say which variable holds the key:
+
+```yaml
+agent:
+  model: acme:acme-large            # <name>:<model>
+
+gateway:
+  upstreams:
+    acme:
+      url: https://api.acme.dev/v1  # the base URL its docs give for OpenAI clients
+      default_env: ACME_API_KEY     # or add credentials.acme: {file: ...}
+```
+
+The same block changes a built-in provider. Only the fields you give are replaced. For example, to use Z.ai's GLM Coding Plan endpoint:
+
+```yaml
+agent:
+  model: zai:glm-4.6
+gateway:
+  upstreams:
+    zai: {url: https://api.z.ai/api/coding/paas/v4}
+```
+
+A self-hosted server that needs no key (vLLM, LM Studio, LiteLLM) takes `requires_key: false`. The gateway forwards only inference calls (`chat/completions`, `responses`, `embeddings`, `v1/messages`, Gemini `generateContent`) and refuses account endpoints such as files or fine-tuning. Set `allowed_paths` on the upstream if a provider uses other paths. See [docs/config.md](docs/config.md#gateway) for every field.
+
 ## config.yaml
 
 The `agent:` block is a native [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/) (instructions, model settings, capabilities, output schema...), so anything Pydantic AI supports works there. Every other key is SAF's.

@@ -124,3 +124,45 @@ def test_second_session_on_the_same_runtime_dir_is_refused(tmp_path):
     finally:
         os.close(first)
     os.close(_lock_runtime(tmp_path))  # free again once the first session ends
+
+
+@pytest.mark.parametrize("provider", ["zai", "moonshotai", "together", "fireworks"])
+def test_new_builtin_providers_route_through_the_gateway(tmp_path, provider):
+    config = parse_config(
+        {"agent": {"model": f"{provider}:some-model"}}, check_credentials=False
+    ).config
+    model = build_model(config, tmp_path / "g.sock")
+    assert str(model.client.base_url).startswith(f"http://saf-gateway/llm/{provider}")
+    assert config.credential_for(provider) is not None
+
+
+def test_xai_uses_its_openai_compatible_api(tmp_path):
+    config = parse_config({"agent": {"model": "xai:grok-4"}}, check_credentials=False).config
+    model = build_model(config, tmp_path / "g.sock")
+    assert type(model).__name__ == "OpenAIChatModel"
+    assert str(model.client.base_url).startswith("http://saf-gateway/llm/xai")
+    assert config.upstreams()["xai"].url == "https://api.x.ai/v1"
+
+
+def test_any_openai_compatible_provider_can_be_added_in_config(tmp_path):
+    config = parse_config(
+        {
+            "agent": {"model": "acme:acme-large"},
+            "gateway": {
+                "upstreams": {
+                    "acme": {"url": "https://llm.acme.dev/v1", "default_env": "ACME_API_KEY"}
+                }
+            },
+        },
+        check_credentials=False,
+    ).config
+    model = build_model(config, tmp_path / "g.sock")
+    assert type(model).__name__ == "OpenAIChatModel" and model.model_name == "acme-large"
+    assert str(model.client.base_url).startswith("http://saf-gateway/llm/acme")
+
+
+def test_unknown_provider_without_upstream_is_a_config_error():
+    from saf.config import ConfigError
+
+    with pytest.raises(ConfigError, match="gateway.upstreams"):
+        parse_config({"agent": {"model": "acme:x"}}, check_credentials=False)

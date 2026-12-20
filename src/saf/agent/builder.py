@@ -15,10 +15,13 @@ import httpx
 import httpx2
 from pydantic_ai import Agent, Tool
 from pydantic_ai.models import Model, infer_model
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.profiles.grok import grok_model_profile
 from pydantic_ai.providers import Provider, infer_provider_class
+from pydantic_ai.providers.openai import OpenAIProvider
 
 from ..config.models import SAFConfig
-from ..providers import PLACEHOLDER_KEY, canonical_provider
+from ..providers import OPENAI_COMPATIBLE_ONLY, PLACEHOLDER_KEY, canonical_provider
 
 GATEWAY_HOST = "http://saf-gateway"
 EXECUTOR_HOST = "http://saf-executor"
@@ -45,8 +48,32 @@ def gateway_provider_factory(http_client: httpx2.AsyncClient):
     return factory
 
 
+def _uses_openai_compatible_api(provider: str) -> bool:
+    """True when the model must be reached through an OpenAI-compatible Chat API."""
+    if provider in OPENAI_COMPATIBLE_ONLY:
+        return True
+    try:
+        infer_provider_class(provider)
+    except ValueError:  # a provider Pydantic AI doesn't know, configured in gateway.upstreams
+        return True
+    return False  # an ImportError (missing extra) propagates with its install hint
+
+
 def build_model(config: SAFConfig, gateway_socket: Path) -> Model:
     client = gateway_http_client(gateway_socket, timeout=config.gateway.timeout)
+    provider_name, model_name = config.model_name.split(":", 1)
+    provider = canonical_provider(provider_name)
+    if _uses_openai_compatible_api(provider):
+        profile = grok_model_profile(model_name) if provider == "xai" else None
+        return OpenAIChatModel(
+            model_name,
+            provider=OpenAIProvider(
+                base_url=f"{GATEWAY_HOST}/llm/{provider}",
+                api_key=PLACEHOLDER_KEY,
+                http_client=client,
+            ),
+            profile=profile,
+        )
     return infer_model(config.model_name, provider_factory=gateway_provider_factory(client))
 
 

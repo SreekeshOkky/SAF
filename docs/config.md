@@ -6,7 +6,7 @@ Only `agent.model` is required. Unknown keys are errors, so a typo never silentl
 
 A [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/), passed to `Agent.from_spec`. Use any spec field: `instructions`, `model_settings`, `capabilities`, `output_schema`, `retries`, and so on.
 
-`model` must name its provider, for example `anthropic:claude-sonnet-5-5`, `openai:gpt-5`, `google:gemini-3-pro` or `ollama:llama3.2`. SAF points that provider at the gateway. Bedrock and Vertex AI are not supported yet, because they use cloud signing instead of an API key.
+`model` must name its provider, for example `anthropic:claude-sonnet-5-5`, `openai:gpt-5`, `google:gemini-3-pro`, `zai:glm-4.6` or `ollama:llama3.2`. SAF points that provider at the gateway. The README's [Supported models](../README.md#supported-models) table lists the built-in providers and their key variables. A provider that Pydantic AI doesn't know is reached through its OpenAI-compatible API once you add it under `gateway.upstreams`. Bedrock and Vertex AI are not supported yet, because they use cloud signing instead of an API key.
 
 ## `name`
 

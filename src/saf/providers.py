@@ -112,8 +112,21 @@ KNOWN_UPSTREAMS: dict[str, Upstream] = {
     "openrouter": Upstream(url="https://openrouter.ai/api/v1", default_env="OPENROUTER_API_KEY"),
     "deepseek": Upstream(url="https://api.deepseek.com", default_env="DEEPSEEK_API_KEY"),
     "cerebras": Upstream(url="https://api.cerebras.ai/v1", default_env="CEREBRAS_API_KEY"),
+    "zai": Upstream(url="https://api.z.ai/api/paas/v4", default_env="ZAI_API_KEY"),
+    "xai": Upstream(url="https://api.x.ai/v1", default_env="XAI_API_KEY"),
+    "moonshotai": Upstream(url="https://api.moonshot.ai/v1", default_env="MOONSHOTAI_API_KEY"),
+    "together": Upstream(url="https://api.together.xyz/v1", default_env="TOGETHER_API_KEY"),
+    "fireworks": Upstream(
+        url="https://api.fireworks.ai/inference/v1", default_env="FIREWORKS_API_KEY"
+    ),
     "ollama": Upstream(url="http://localhost:11434/v1", requires_key=False),
 }
+
+# Providers whose Pydantic AI client is not HTTP (xAI's SDK speaks gRPC), so the
+# agent reaches them through their OpenAI-compatible Chat Completions API instead.
+# Any provider that Pydantic AI doesn't know, but that has an upstream under
+# `gateway.upstreams`, is reached the same way.
+OPENAI_COMPATIBLE_ONLY = {"xai"}
 
 # Model-string prefixes that share an upstream with another provider.
 PROVIDER_ALIASES = {
