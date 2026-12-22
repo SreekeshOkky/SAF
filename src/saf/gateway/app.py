@@ -9,15 +9,19 @@ upstream, streams the answer back, and writes an audit record.
 
 from __future__ import annotations
 
+import hmac
+import inspect
 import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ..agent.link import NODE_TOKEN_HEADER
 from ..audit import AuditLog
 from ..config.models import SAFConfig
 from ..config.secrets import SecretError
@@ -31,6 +35,18 @@ from ..providers import (
 from .github import ToolError
 from .tools import GatewayTools, SessionState, args_digest
 from .usage import Budget, UsageMeter
+
+MAX_CODE_BYTES = 256_000
+
+
+class JobTimeout(Exception):
+    """Raised by a job bus when no executor answers in time."""
+
+
+async def _a(value: Any) -> Any:
+    """Await ``value`` if it is awaitable: the cluster's Redis state is async."""
+    return await value if inspect.isawaitable(value) else value
+
 
 # Hop-by-hop headers (RFC 9110) and headers httpx recomputes.
 _DROP_REQUEST_HEADERS = {
@@ -46,6 +62,7 @@ _DROP_REQUEST_HEADERS = {
     "accept-encoding",
     SESSION_HEADER,
     TOOL_CALL_HEADER,
+    "x-saf-node-token",
     *AUTH_HEADERS,
 }
 _DROP_RESPONSE_HEADERS = {
@@ -88,14 +105,21 @@ def create_app(
     config: SAFConfig,
     keys: dict[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-    state: SessionState | None = None,
+    state: SessionState | Any | None = None,
     tools: GatewayTools | None = None,
+    budget: Budget | Any | None = None,
+    bus: Any | None = None,
+    node_token: str | None = None,
 ) -> FastAPI:
     """Build the gateway app.
 
     ``keys``, ``transport`` and ``tools`` exist for tests; in normal use the keys
     come from the config's secret references and requests go to the real upstreams.
     ``state`` is shared with the client API in the ``compose`` profile.
+
+    In the ``cluster`` profile ``state`` and ``budget`` live in Redis (their methods
+    are coroutines), ``bus`` queues sandbox jobs for the executor pool, and every
+    request must carry ``node_token``.
     """
     keys = resolve_keys(config) if keys is None else keys
     state = state or SessionState()
@@ -126,8 +150,21 @@ def create_app(
         title="SAF gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.audit = audit
-    budget = Budget(config.gateway.budgets)
+    budget = budget or Budget(config.gateway.budgets)
     app.state.budget = budget
+
+    if node_token is not None:
+
+        @app.middleware("http")
+        async def check_node(request: Request, call_next):
+            sent = request.headers.get(NODE_TOKEN_HEADER, "")
+            if request.url.path != "/health" and not hmac.compare_digest(
+                sent.encode(), node_token.encode()
+            ):
+                audit.write("node.denied", path=request.url.path)
+                return JSONResponse({"error": "missing or wrong node token"}, 401)
+            return await call_next(request)
+
     app.state.sessions = state
     app.state.tools = tools
 
@@ -141,6 +178,57 @@ def create_app(
             # the audit log, which the agent can't read.
             "mcp_errors": sorted(tools.errors),
         }
+
+    if bus is not None:
+        lim = config.sandbox.limits if config.sandbox else None
+
+        @app.post("/jobs")
+        async def queue_job(request: Request):
+            """Cluster profile: the agent's ``run_python`` calls come here. The gateway
+            checks the session and any approval, then queues the job for the executors."""
+            session = request.headers.get(SESSION_HEADER, "unknown")[:64]
+            call_id = request.headers.get(TOOL_CALL_HEADER, "")[:128]
+            try:
+                body = await request.json()
+                code = body["code"]
+                assert isinstance(code, str) and len(code.encode()) <= MAX_CODE_BYTES
+            except (ValueError, KeyError, TypeError, AssertionError):
+                return JSONResponse({"error": 'body must be {"code": "..."}'}, 400)
+            digest = args_digest("run_python", {"code": code})[:16]
+            if lim is None or not config.run_python_enabled:
+                return JSONResponse({"error": "run_python is not enabled"}, 404)
+            if not await _a(state.known(session)):
+                audit.write("job.denied", session=session, reason="unknown session")
+                return JSONResponse({"error": "unknown session"}, 403)
+            if config.needs_approval("run_python") and not await _a(
+                state.consume(session, call_id, "run_python", {"code": code})
+            ):
+                audit.write(
+                    "job.denied",
+                    session=session,
+                    call=call_id,
+                    code_sha=digest,
+                    reason="not approved",
+                )
+                return JSONResponse({"error": "run_python needs a person's approval"}, 403)
+            started = time.monotonic()
+            try:
+                result = await bus.submit(
+                    {"code": code, "session_id": session}, timeout=config.job_wait
+                )
+            except JobTimeout as e:
+                audit.write("job.timeout", session=session, code_sha=digest)
+                return JSONResponse({"error": str(e)}, 504)
+            audit.write(
+                "job.done",
+                session=session,
+                code_sha=digest,
+                exit_code=result.get("exit_code"),
+                ms=round((time.monotonic() - started) * 1000),
+            )
+            if "error" in result:
+                return JSONResponse(result, 502)
+            return result
 
     @app.get("/tools")
     async def list_tools() -> list[dict[str, object]]:
@@ -162,10 +250,14 @@ def create_app(
         if tool is None:
             audit.write("tool.denied", tool=name, session=session, reason="unknown tool")
             return JSONResponse({"error": f"no tool named {name}"}, 404)
-        if not state.known(session):
+        if not await _a(state.known(session)):
             audit.write("tool.denied", tool=name, session=session, reason="unknown session")
             return JSONResponse({"error": "unknown session"}, 403)
-        if tool.approval and state.enforce and not state.consume(session, call_id, name, args):
+        if (
+            tool.approval
+            and state.enforce
+            and not await _a(state.consume(session, call_id, name, args))
+        ):
             audit.write(
                 "tool.denied",
                 tool=name,
@@ -220,7 +312,7 @@ def create_app(
                 {"error": f"{request.method} /{path} is not an allowed {provider} endpoint"}, 403
             )
         session = request.headers.get(SESSION_HEADER, "unknown")[:64]
-        if not state.known(session):
+        if not await _a(state.known(session)):
             audit.write(
                 "llm.denied",
                 id=request_id,
@@ -229,7 +321,7 @@ def create_app(
                 reason="unknown session",
             )
             return JSONResponse({"error": "unknown session"}, 403)
-        refused = budget.check(session)
+        refused = await _a(budget.check(session))
         if refused:
             audit.write(
                 "llm.denied",
@@ -285,7 +377,7 @@ def create_app(
             finally:
                 await response.aclose()
                 tokens_in, tokens_out = meter.finish()
-                budget.add(session, tokens_in + tokens_out)
+                await _a(budget.add(session, tokens_in + tokens_out))
                 audit.write(
                     "llm.request",
                     id=request_id,

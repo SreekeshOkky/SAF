@@ -1,0 +1,32 @@
+# A sandboxed agent as a cluster: 2 gateways, 2 agents, 2 executors around Redis.
+# On one host:
+#   export ANTHROPIC_API_KEY=... SAF_CLIENT_TOKEN=$(openssl rand -hex 16)
+#   saf up examples/cluster/config.yaml        # gateways on 127.0.0.1:8080 and :8081
+#   saf chat examples/cluster/config.yaml
+#   saf down examples/cluster/config.yaml
+# On Kubernetes (set kubernetes.image first, see docs/cluster.md):
+#   saf k8s examples/cluster/config.yaml
+#   kubectl apply -f examples/cluster/.saf/k8s/saf.yaml -f examples/cluster/.saf/k8s/secrets.yaml
+name: cluster-demo
+profile: cluster
+
+agent:
+  model: anthropic:claude-sonnet-5-5
+  instructions: Use run_python for anything you need to compute.
+
+sandbox: true
+
+credentials:
+  anthropic: {env: ANTHROPIC_API_KEY}
+
+gateway:
+  client_token: {env: SAF_CLIENT_TOKEN}
+  budgets: {session_requests: 30, total_tokens: 2000000}
+
+approvals:
+  ask: [run_python]                # checked by the gateways before a job is queued
+
+cluster: {gateways: 2, agents: 2, executors: 2}
+
+kubernetes:
+  image: ghcr.io/you/saf-agent:0.1.0

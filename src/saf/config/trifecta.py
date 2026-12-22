@@ -97,7 +97,7 @@ def check(config: SAFConfig) -> Trifecta:
     if web:
         t.untrusted_content.append(", ".join(web))
         t.outbound.append(", ".join(web))
-    if config.gateway.egress.allow and config.profile == "compose":
+    if config.gateway.egress.allow and config.is_stack:
         t.untrusted_content.append("gateway.egress.allow")
         t.outbound.append("gateway.egress.allow")
     return t

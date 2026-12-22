@@ -372,6 +372,65 @@ class ComposeConfig(_Strict):
     """Extra ``host:ip`` entries for the gateway, for example a self-hosted model server."""
 
 
+class BusConfig(_Strict):
+    """Redis for the ``cluster`` profile: the job queue and the gateways' shared state.
+
+    Leave it out with ``saf up``: it runs a Redis container with generated ACL
+    users. Set it for clusters you deploy yourself (such as on Kubernetes), with
+    a URL per role and Redis ACL users so the executors' user can reach only the
+    job keys (see docs/cluster.md).
+    """
+
+    url: SecretRef | None = None
+    """``redis://user:password@host:6379/0`` for the gateways."""
+    executor_url: SecretRef | None = None
+    """For the executors. Defaults to ``url``."""
+    prefix: str = "saf"
+
+    @model_validator(mode="after")
+    def _pair(self) -> BusConfig:
+        if self.executor_url is not None and self.url is None:
+            raise ValueError("bus.executor_url needs bus.url too")
+        return self
+
+
+class ClusterConfig(_Strict):
+    """Replica counts for ``saf up`` in the ``cluster`` profile."""
+
+    gateways: int = Field(default=2, ge=1, le=16)
+    """Gateway node n (from 1) publishes the client API on ``gateway.port + n - 1``."""
+    agents: int = Field(default=2, ge=1, le=64)
+    executors: int = Field(default=2, ge=1, le=64)
+    node_token: SecretRef | None = None
+    """Shared by gateways and agents to authenticate each other. ``saf up`` makes one."""
+    job_grace: float = Field(default=30.0, ge=1.0)
+    """Executors renew their claim on a running job every ``job_grace / 3`` seconds.
+    A job whose executor stopped renewing for this long is handed to another."""
+
+
+class KubernetesConfig(_Strict):
+    """Settings for ``saf k8s``, which writes manifests for the ``cluster`` profile."""
+
+    image: str | None = None
+    """The SAF image your cluster pulls, for example ``ghcr.io/you/saf-agent:0.3.0``."""
+    namespace: str = "saf"
+    sandbox_namespace: str = "saf-sandbox"
+    """Sandbox pods run here, under a deny-all network policy and an admission policy."""
+    runtime_class: str = "gvisor"
+    create_runtime_class: bool = True
+    """Write the RuntimeClass too. Turn off where the platform has one (GKE Sandbox)."""
+    runtime_handler: str = "runsc"
+    services_use_runtime_class: bool = True
+    """Run the gateway, agent and executor pods under gVisor as well."""
+    api_server_cidr: str | None = None
+    """The API server's address range, so the executors' egress can be limited to it.
+    Without it they may connect to any address on ports 443 and 6443."""
+    redis: bool = True
+    """Run Redis in the namespace. Turn off and set ``bus.url`` to use your own."""
+    memory: str = "512Mi"
+    """Memory limit for each SAF pod."""
+
+
 class SAFConfig(_Strict):
     name: str = "saf-agent"
     profile: Literal["local", "compose", "cluster"] = "local"
@@ -385,6 +444,9 @@ class SAFConfig(_Strict):
     runtime_dir: str = "./var/run"
     """Where the gateway and executor put their Unix sockets."""
     compose: ComposeConfig = Field(default_factory=ComposeConfig)
+    bus: BusConfig = Field(default_factory=BusConfig)
+    cluster: ClusterConfig = Field(default_factory=ClusterConfig)
+    kubernetes: KubernetesConfig = Field(default_factory=KubernetesConfig)
 
     # Set by the loader; not part of the file.
     base_dir: Path = Field(default=Path("."), exclude=True)
@@ -416,10 +478,6 @@ class SAFConfig(_Strict):
     @field_validator("profile")
     @classmethod
     def _profile_ready(cls, v: str) -> str:
-        if v == "cluster":
-            raise ValueError(
-                "the cluster profile arrives in Phase 3; use `local` or `compose` for now"
-            )
         return v
 
     @field_validator("agent")
@@ -437,6 +495,22 @@ class SAFConfig(_Strict):
         if self.run_python_enabled and self.sandbox is None:
             self.sandbox = SandboxConfig()
         return self
+
+    @property
+    def job_wait(self) -> float:
+        """How long a cluster gateway (and the agent behind it) waits for a job's result.
+
+        Long enough for the worst case: the executor dies just before finishing (one
+        full run and its start-up), the job is claimed ``cluster.job_grace`` later
+        (plus the executors' 5s claim check), and runs again.
+        """
+        timeout = self.sandbox.limits.timeout if self.sandbox else 0.0
+        return 2 * (timeout + 60) + self.cluster.job_grace + 5
+
+    @property
+    def is_stack(self) -> bool:
+        """True for the profiles ``saf up`` runs as containers."""
+        return self.profile in ("compose", "cluster")
 
     @property
     def approval_patterns(self) -> list[str]:

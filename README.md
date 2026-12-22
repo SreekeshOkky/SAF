@@ -11,7 +11,7 @@ That is a complete agent. Every harness feature is a block you add to the same f
 
 SAF turns the architecture from [Building a clustered, sandboxed AI agent](https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/) into a framework, hardened with the recommendations in Anthropic's [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment) guide. It works with any model Pydantic AI supports.
 
-> **Status: alpha (Phase 2).** The `local` and `compose` profiles, approvals, the brokered GitHub tool and MCP servers behind the gateway work today. The `cluster` profile is on the [roadmap](#roadmap).
+> **Status: alpha (Phase 3).** The `local`, `compose` and `cluster` profiles, approvals, the brokered GitHub tool, MCP servers behind the gateway and Kubernetes manifests work today. See the [roadmap](#roadmap).
 
 ## The one rule
 
@@ -192,6 +192,30 @@ gateway:
 
 A self-hosted server that needs no key (vLLM, LM Studio, LiteLLM) takes `requires_key: false`. The gateway forwards only inference calls (`chat/completions`, `responses`, `embeddings`, `v1/messages`, Gemini `generateContent`) and refuses account endpoints such as files or fine-tuning. Set `allowed_paths` on the upstream if a provider uses other paths. See [docs/config.md](docs/config.md#gateway) for every field.
 
+## Run it as a cluster
+
+The `cluster` profile runs several gateways, agents and executors around one Redis, so any gateway can serve any session and a dead executor's job moves to another. Run it on one host with `saf up`, or write Kubernetes manifests with `saf k8s`:
+
+```yaml
+profile: cluster
+agent:
+  model: anthropic:claude-sonnet-5-5
+sandbox: true
+cluster: {gateways: 2, agents: 2, executors: 2}
+kubernetes: {image: ghcr.io/you/saf-agent:0.1.0}   # only for `saf k8s`
+```
+
+```bash
+uv run saf up config.yaml          # one host: gateways on :8080 and :8081
+uv run saf k8s config.yaml         # Kubernetes: writes .saf/k8s/saf.yaml and secrets.yaml
+```
+
+- Agents reach only the gateways, with a node token, and never Redis. Executors reach only Redis, as a Redis user that can touch nothing but the job stream.
+- Sessions, approvals and budgets are shared through Redis with atomic scripts, so approving a call or spending a budget on one gateway counts on all of them. `run_python` approvals are checked by the gateway before a job is queued.
+- On Kubernetes, sandboxes are pods under the gVisor RuntimeClass in their own namespace, which allows no network traffic. An admission policy refuses any pod there that is weaker than a SAF sandbox, and only the executors' service account may create them.
+
+See [docs/cluster.md](docs/cluster.md) for the layout, the manifests and how to use your own Redis.
+
 ## config.yaml
 
 The `agent:` block is a native [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/) (instructions, model settings, capabilities, output schema...), so anything Pydantic AI supports works there. Every other key is SAF's.
@@ -236,8 +260,8 @@ Read [SECURITY.md](SECURITY.md) for the threat model and what each profile does 
 | --- | --- |
 | 0 (done) | Config schema, gateway with key injection and audit log, executor, Docker and bubblewrap sandboxes, `run_python`, CLI |
 | 1 (done) | `compose` profile: separate hardened containers, no-network services over Unix sockets, Docker secrets, filtered Docker socket proxy, seccomp profile, egress allowlist, budgets, client API |
-| **2 (this release)** | Approvals over the CLI and API, enforced in the gateway; brokered GitHub tool; MCP servers behind the gateway; lethal-trifecta check |
-| 3 | `cluster` profile: Redis bus, stateless gateways, executor pool, Kubernetes with gVisor |
+| 2 (done) | Approvals over the CLI and API, enforced in the gateway; brokered GitHub tool; MCP servers behind the gateway; lethal-trifecta check |
+| **3 (this release)** | `cluster` profile: Redis bus with shared sessions, approvals and budgets; stateless gateways and agents; executor pool with job takeover; `saf k8s` manifests with gVisor, network policies and an admission policy for sandbox pods |
 | 4 | Script registry (pgvector) and infrastructure knowledge graph (Neo4j) |
 
 ## Development
@@ -250,8 +274,10 @@ uvx ruff check src tests
 
 `tests/test_stack.py` brings up a real stack with `saf up` and runs escape tests from inside it: code in a sandbox, a compromised agent container and a compromised executor container each try to get past the next boundary. It needs Docker with gVisor and is skipped otherwise. Behind a TLS-inspecting proxy, set `SAF_BUILD_CA_CERT` to its CA file so the image build can install packages.
 
+`tests/test_cluster_stack.py` does the same for the cluster profile and also stops gateways and kills executors mid-job. `tests/test_cluster.py` needs `redis-server`. `tests/test_kubernetes.py` applies the manifests to a real Kubernetes API server when `SAF_K8S_ASSETS` points at the [envtest](https://github.com/kubernetes-sigs/controller-runtime/tree/main/tools/setup-envtest) binaries.
+
 ```bash
-uv run pytest tests/test_stack.py -q
+uv run pytest tests/test_stack.py tests/test_cluster_stack.py -q
 ```
 
 ## License

@@ -115,9 +115,14 @@ def test_secret_ref_resolution(tmp_path, monkeypatch):
     assert not SecretRef(env="SAF_DOES_NOT_EXIST").is_available()
 
 
-def test_cluster_profile_says_when():
-    with pytest.raises(ConfigError, match="Phase 3"):
-        parse_config({**MINIMAL, "profile": "cluster"})
+def test_cluster_profile_needs_docker_sandbox():
+    config = parse_config({**MINIMAL, "profile": "cluster"}, check_credentials=False).config
+    assert config.is_stack and config.cluster.gateways == 2
+    with pytest.raises(ConfigError, match="docker"):
+        parse_config(
+            {**MINIMAL, "profile": "cluster", "sandbox": {"backend": "subprocess"}},
+            check_credentials=False,
+        )
 
 
 def test_compose_profile_needs_docker_sandbox():

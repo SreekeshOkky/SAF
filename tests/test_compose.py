@@ -579,3 +579,23 @@ async def test_agent_server_drops_idle_sessions(tmp_path):
         assert (
             await c.post(f"/sessions/{ids[1]}/messages", json={"prompt": "x"})
         ).status_code == 200
+
+
+def test_cluster_render_gives_gateways_a_client_token_agents_never_see(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-render-test")
+    raw = {"profile": "cluster", "agent": MODEL, "sandbox": True}
+    config = parse_config(raw, base_dir=tmp_path).config
+    rendered = render(config, raw, tmp_path / ".saf")
+    services = yaml.safe_load(rendered.compose_file.read_text())["services"]
+    token_file = tmp_path / ".saf" / "secrets" / "saf_client_token"
+    assert token_file.exists()
+    first = token_file.read_text()
+    for name, svc in services.items():
+        if name.startswith("gateway-"):
+            assert "saf_client_token" in svc["secrets"]
+        else:
+            assert "saf_client_token" not in svc.get("secrets", []), name
+    resolved = yaml.safe_load((tmp_path / ".saf" / "config.yaml").read_text())
+    assert resolved["gateway"]["client_token"] == {"file": "/run/secrets/saf_client_token"}
+    render(config, raw, tmp_path / ".saf")
+    assert token_file.read_text() == first  # reused by later runs

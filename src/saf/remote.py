@@ -17,6 +17,11 @@ class StackClient:
         if host in ("0.0.0.0", "::", ""):
             host = "127.0.0.1"
         token = config.gateway.client_token.resolve() if config.gateway.client_token else None
+        if token is None and config.profile == "cluster":
+            # `saf up` generates the cluster's client token when the config has none.
+            generated = config.base_dir / ".saf" / "secrets" / "saf_client_token"
+            if generated.exists():
+                token = generated.read_text().strip()
         headers = {"authorization": f"Bearer {token}"} if token else {}
         self.url = f"http://{host}:{config.gateway.port}"
         self.http = httpx.Client(base_url=self.url, headers=headers, timeout=timeout)
