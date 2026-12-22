@@ -26,7 +26,7 @@ from saf.gateway.app import create_app
 from saf.gateway.github import ToolError
 from saf.gateway.graph import InfraGraph, check_cypher, validate_inventory
 from saf.gateway.registry import ScriptRegistry
-from saf.gateway.tools import GatewayTools
+from saf.gateway.tools import GatewayTools, ToolUnavailable
 
 from .conftest import docker_available, free_port
 
@@ -239,6 +239,74 @@ async def test_wrong_dimensions_are_reported(pg_url):
     await bad.aclose()
 
 
+async def test_large_embeddings_work_without_an_index(pg_url):
+    import asyncpg
+
+    # The column size is fixed per table, so this one needs its own database.
+    name = f"big_{uuid.uuid4().hex[:8]}"
+    c = await asyncpg.connect(pg_url)
+    await c.execute(f"CREATE DATABASE {name}")
+    await c.close()
+    spec = RegistryTool.model_validate({"dimensions": 3072})
+    r = ScriptRegistry(spec, _config(), pg_url.rsplit("/", 1)[0] + f"/{name}", fake_embed(3072))
+    await r.start()
+    try:
+        await r.call("registry_save", {"intent": "count csv lines", "code": "print(1)"})
+        out = await r.call("registry_search", {"intent": "count csv lines"})
+        assert [x["code"] for x in out["scripts"]] == ["print(1)"]
+    finally:
+        await r.aclose()
+
+
+async def test_scripts_survive_a_change_of_embedding_model(pg_url):
+    ns = uuid.uuid4().hex
+    old = await _registry(pg_url, ns)
+    for i in (1, 2):
+        await old.call("registry_save", {"intent": f"task number {i}", "code": f"print({i})"})
+    await old.aclose()
+    new = await _registry(pg_url, ns, embedding="openai:another-model")
+    try:
+        # Saving the same code again moves it to the new model.
+        again = await new.call("registry_save", {"intent": "task number 1", "code": "print(1)"})
+        assert again["saved"] is True
+        found = await new.call("registry_search", {"intent": "task number"})
+        assert [x["code"] for x in found["scripts"]] == ["print(1)"]
+        # `saf registry reindex` moves the rest.
+        assert await new.reindex() == 1 and await new.reindex() == 0
+        found = await new.call("registry_search", {"intent": "task number"})
+        assert {x["code"] for x in found["scripts"]} == {"print(1)", "print(2)"}
+        assert len(await new.list()) == 2
+    finally:
+        await new.aclose()
+
+
+async def test_failures_are_audited_and_not_500s(pg_url, tmp_path):
+    config = _config(registry={"url": {"env": "UNUSED"}, "dimensions": DIMS})
+    config.gateway.audit.path = str(tmp_path / "audit")
+    reg = ScriptRegistry(config.tools.registry, config, pg_url, fake_embed())
+    app = create_app(config, keys={}, tools=GatewayTools(config, {}, registry=reg))
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
+
+            async def search(**args):
+                return await c.post("/tools/registry_search", json={"args": args})
+
+            for limit in ("abc", True, 0, 1.5):
+                assert (await search(intent="x", limit=limit)).status_code == 422
+            reg.embed = fake_embed(DIMS * 2)
+            assert (await search(intent="x")).status_code == 422
+
+            async def broken(texts, kind):
+                raise RuntimeError("401 from embed.internal")
+
+            reg.embed = broken
+            r = await search(intent="x")
+            assert r.status_code == 502 and "embed.internal" not in r.text
+    logged = "".join(p.read_text() for p in (tmp_path / "audit").rglob("*") if p.is_file())
+    assert "401 from embed.internal" in logged
+
+
 async def test_registry_save_needs_approval_by_default():
     config = _config(registry={"url": {"env": "UNUSED"}})
     assert config.needs_approval("registry_save")
@@ -392,6 +460,15 @@ async def test_read_only_cypher(graph):
         "MATCH (n) /* hide */ REMOVE n.name",
         "MATCH (n) FOREACH (x IN [1] | CREATE (:SAF))",
         "match (n) detach delete n",
+        # Comment markers inside strings, and quotes inside comments, hide nothing.
+        "WITH '//' AS x LOAD CSV FROM 'http://127.0.0.1/x' AS row RETURN row",
+        "WITH '/*' AS x CALL dbms.components() YIELD name RETURN name, '*/' AS y",
+        'WITH "//" AS x CALL db.labels() YIELD label RETURN label',
+        "RETURN 1 /* ' */ AS x UNION CALL db.labels() YIELD label RETURN 1 AS x // '",
+        "MATCH (n) // comment\rREMOVE n.name",
+        "\\u0043ALL db.labels() YIELD label RETURN label",
+        "WITH '\\u0027 AS x CALL db.labels() YIELD label RETURN label //' AS y RETURN y",
+        "PROFILE MATCH (n) RETURN n",
     ],
 )
 async def test_writes_and_procedures_are_refused(graph, cypher):
@@ -416,6 +493,102 @@ async def test_read_transactions_refuse_writes_that_slip_past_the_filter(graph):
         assert (await g.call("graph_lookup", {"name": "evil"}))["found"] is False
     finally:
         await g.aclose()
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "LOAD CSV FROM 'http://127.0.0.1:1/x' AS row RETURN row",
+        "CALL db.labels() YIELD label RETURN label",
+        "MATCH (n) CALL { WITH n CALL db.labels() YIELD label RETURN label } RETURN label",
+    ],
+)
+async def test_the_plan_check_refuses_what_slips_past_the_filter(graph, cypher):
+    g = await _g(graph)
+    try:
+        with pytest.raises(ToolError, match="read-only; (LoadCSV|ProcedureCall)"):
+            await g.query(cypher, {})
+    finally:
+        await g.aclose()
+
+
+async def _empty(graph) -> InfraGraph:
+    """The shared graph, for tests that load their own; ``_restore`` puts it back."""
+    g = await _g(graph)
+    async with g.driver.session() as s:
+        await (await s.run("MATCH (n) DETACH DELETE n")).consume()
+    return g
+
+
+async def _restore(g: InfraGraph) -> None:
+    try:
+        async with g.driver.session() as s:
+            await (await s.run("MATCH (n) DETACH DELETE n")).consume()
+        await g.load(INVENTORY, replace=True)
+    finally:
+        await g.aclose()
+
+
+async def test_a_failed_load_leaves_the_graph_unchanged(graph):
+    g = await _g(graph)
+    try:
+        before = await g.call("graph_lookup", {"name": "prod-vm-04", "depth": 2})
+        with pytest.raises(ValueError, match="unknown node"):
+            await g.load(
+                {"edges": [{"from": "prod-vm-04", "to": "mongo-main", "type": "HOSTS"}]},
+                replace=True,
+            )
+        assert await g.call("graph_lookup", {"name": "prod-vm-04", "depth": 2}) == before
+    finally:
+        await _restore(g)
+
+
+async def test_loading_a_new_type_replaces_the_old_one(graph):
+    g = await _empty(graph)
+    try:
+        await g.load({"nodes": [{"name": "a", "type": "Server"}]})
+        await g.load({"nodes": [{"name": "a", "type": "Workstation"}]})
+        assert (await g.call("graph_lookup", {"name": "a"}))["entity"]["type"] == "Workstation"
+        found = await g.call("graph_search", {"text": "a", "type": "Server"})
+        assert found["entities"] == []
+    finally:
+        await _restore(g)
+
+
+async def test_a_cut_lookup_keeps_the_closest_nodes(graph):
+    g = await _empty(graph)
+    try:
+        nodes, edges = [{"name": "hub"}], []
+        for i in range(30):
+            nodes.append({"name": f"d{i}"})
+            edges.append({"from": "hub", "to": f"d{i}", "type": "HOSTS"})
+            for j in range(10):
+                nodes.append({"name": f"d{i}s{j}"})
+                edges.append({"from": f"d{i}", "to": f"d{i}s{j}", "type": "RUNS"})
+        await g.load({"nodes": nodes, "edges": edges})
+        out = await g.call("graph_lookup", {"name": "hub", "depth": 2})
+        assert sum(r["from"] == "hub" for r in out["relationships"]) == 30
+        assert out["truncated"] and len(out["relationships"]) == g.spec.max_rows
+        one = await g.call("graph_lookup", {"name": "hub", "depth": 1})
+        assert len(one["nodes"]) == 30 and not one["truncated"]
+    finally:
+        await _restore(g)
+
+
+async def test_lookup_does_not_pass_through_other_nodes(graph):
+    g = await _empty(graph)
+    try:
+        await g.load({"nodes": [{"name": "a"}, {"name": "c"}]})
+        async with g.driver.session() as s:
+            result = await s.run(
+                "MATCH (a:SAF {name: 'a'}), (c:SAF {name: 'c'}) "
+                "CREATE (a)-[:X]->(:Private {name: 'hidden'})-[:X]->(c)"
+            )
+            await result.consume()
+        out = await g.call("graph_lookup", {"name": "a", "depth": 2})
+        assert out["nodes"] == [] and out["relationships"] == []
+    finally:
+        await _restore(g)
 
 
 async def test_graph_query_is_off_unless_enabled(graph):
@@ -471,8 +644,30 @@ async def test_a_broken_database_leaves_the_other_tools_working(pg_url):
     )
     tools = GatewayTools(config, {}, registry=bad)
     await tools.start()
-    assert "registry" in tools.errors and not tools.defs
+    assert "registry" in tools.errors
+    with pytest.raises(ToolUnavailable):
+        await tools.call("registry_search", {"intent": "x"})
     await tools.aclose()
+
+
+async def test_a_database_that_was_down_is_reconnected(pg_url, monkeypatch):
+    from saf.gateway import tools as gateway_tools
+
+    monkeypatch.setattr(gateway_tools, "RETRY_AFTER", 0.0)
+    config = _config(registry={"url": {"env": "UNUSED"}, "dimensions": DIMS})
+    reg = ScriptRegistry(
+        config.tools.registry, config, f"postgresql://x:y@127.0.0.1:{free_port()}/n", fake_embed()
+    )
+    tools = GatewayTools(config, {}, registry=reg)
+    await tools.start()
+    try:
+        with pytest.raises(ToolUnavailable):
+            await tools.call("registry_search", {"intent": "x"})
+        reg.url = pg_url
+        assert "scripts" in await tools.call("registry_search", {"intent": "x"})
+        assert not tools.errors
+    finally:
+        await tools.aclose()
 
 
 # ---- the embedding model is called by the gateway, with the provider key ---------

@@ -436,7 +436,7 @@ def _in_stack(config, args: list[str], stdin: bytes | None = None) -> None:
     raise typer.Exit(r.returncode)
 
 
-def _registry_run(path: Path, here: bool, args: list[str], action):
+def _registry_run(path: Path, here: bool, args: list[str], action, embeds: bool = False):
     """``action(registry)`` runs here (local profile or inside a container), or in the stack."""
     config = _load(path, check_credentials=False, check_mounts=False)
     if config.tools.registry is None:
@@ -444,11 +444,12 @@ def _registry_run(path: Path, here: bool, args: list[str], action):
         raise typer.Exit(2)
     if config.is_stack and not here:
         _in_stack(config, ["saf", "registry", *args, "/etc/saf/config.yaml"])
+    from .gateway.app import resolve_keys
     from .gateway.tools import make_registry
 
     async def go():
-        # These commands never embed, so they need no model keys.
-        registry = make_registry(config, {})
+        # Only `reindex` embeds; the other commands need no model keys.
+        registry = make_registry(config, resolve_keys(config) if embeds else {})
         await registry.start()
         try:
             return await action(registry)
@@ -500,6 +501,16 @@ def registry_remove(
         typer.secho(f"no script {script_id}", fg="red", err=True)
         raise typer.Exit(1)
     typer.echo(f"removed script {script_id}")
+
+
+@registry_app.command("reindex")
+def registry_reindex(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    here: bool = typer.Option(False, hidden=True),
+):
+    """Embed again the scripts saved with another embedding model, so searches find them."""
+    count = _registry_run(path, here, ["reindex"], lambda r: r.reindex(), embeds=True)
+    typer.echo(f"reindexed {count} scripts")
 
 
 @graph_app.command("load")

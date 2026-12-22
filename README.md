@@ -226,7 +226,7 @@ tools:
   graph: {}         # servers, databases and what depends on what (Neo4j), read-only
 ```
 
-- **`registry_search` / `registry_save`**: before writing code the model looks for a script that solved the same task. Saving needs a person's approval by default, so a prompt injection cannot plant code for later sessions, and found scripts still run only in the sandbox. Review and remove entries with `saf registry list | show | remove`.
+- **`registry_search` / `registry_save`**: before writing code the model looks for a script that solved the same task. Saving needs a person's approval by default, so a prompt injection cannot plant code for later sessions, and found scripts still run only in the sandbox. Review and remove entries with `saf registry list | show | remove | reindex`.
 - **`graph_lookup` / `graph_search`** (and read-only `graph_query` if you turn on `cypher`): pull the subgraph around `prod-vm-04` into context. You load the graph with `saf graph load inventory.yaml`.
 - With `saf up` both databases run on an internal network that only the gateway joins, with generated passwords. Their data stays in `.saf/data` across `saf down`.
 

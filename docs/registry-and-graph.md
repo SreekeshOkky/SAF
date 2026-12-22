@@ -48,6 +48,8 @@ What protects you either way:
 
 The embedding model is any Pydantic AI embedding model whose provider SAF has installed (`openai:...` and `google:...` out of the box, or an OpenAI-compatible server through `gateway.upstreams`). The gateway calls it directly with the provider's key; the agent never sees it. `dimensions` must match the model and is fixed once the table exists.
 
+Searches only compare scripts embedded with the current model. After you change `embedding`, run `saf registry reindex` to embed the older scripts again.
+
 ## Knowledge graph (Neo4j)
 
 The graph holds your infrastructure: nodes are servers, databases, services and collectors, and edges are the dependencies between them. You load it; the agent only reads it.
@@ -68,17 +70,21 @@ uv run saf graph load inventory.yaml config.yaml            # merge
 uv run saf graph load inventory.yaml config.yaml --replace  # start over
 ```
 
-Names are unique. Types become labels and relationship types, so they must be plain identifiers; property values are scalars or lists of scalars. Every node SAF loads also carries the `SAF` label. `graph_lookup` and `graph_search` see only those nodes; `graph_query` can read the whole database, so keep other data out of it or leave `cypher` off.
+A load is one transaction: if any part fails, the graph stays as it was. Names are unique, and a node has one type, so loading it with another type replaces the old one. Types become labels and relationship types, so they must be plain identifiers; property values are scalars or lists of scalars. Every node SAF loads also carries the `SAF` label. `graph_lookup` and `graph_search` see only those nodes; `graph_query` can read the whole database, so keep other data out of it or leave `cypher` off.
 
 The agent gets:
 
 | Tool | What it does |
 | --- | --- |
-| `graph_lookup(name, depth)` | The entity and everything within `depth` hops (up to `max_depth`), with the relationships. |
+| `graph_lookup(name, depth)` | The entity and everything within `depth` hops (up to `max_depth`), with the relationships. Closest first: `max_rows` relationships at most. |
 | `graph_search(text, type)` | Entities whose name contains the text, optionally of one type. |
 | `graph_query(cypher, params)` | Only with `cypher: true`. Read-only Cypher. |
 
-`graph_query` has two layers. Statements with writes, procedure calls (`CALL`), `LOAD CSV` (which can fetch URLs), database switching or admin commands are refused before they reach Neo4j. What is left runs in a read transaction, which Neo4j itself refuses to write in, with a timeout and a row cap. Neo4j Community has no read-only users, so these checks are what keep the agent from changing the graph; with Enterprise, give the gateway a reader role as well.
+`graph_query` has three layers. Statements with writes, procedure calls (`CALL`), `LOAD CSV` (which can fetch URLs), database switching or admin commands are refused by a keyword filter, and then by the plan Neo4j makes for the statement (`EXPLAIN`), before anything runs. `\u` escapes are refused too; pass such values in `params`. What is left runs in a read transaction, which Neo4j itself refuses to write in, with a timeout and a row cap. Neo4j Community has no read-only users, so these checks are what keep the agent from changing the graph; with Enterprise, give the gateway a reader role as well.
+
+## When a database is down
+
+The gateway starts without it and reports the error in its audit log. The tools stay listed, answer that the database is unavailable, and reconnect on a later call once it is back.
 
 ## Where the databases run
 

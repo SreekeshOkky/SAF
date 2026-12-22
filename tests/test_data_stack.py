@@ -174,6 +174,9 @@ def test_registry_search_works_and_unapproved_saves_are_refused(data):
     listed = _saf("registry", "list", "config.yaml", cwd=data.root)
     assert listed.returncode == 0, listed.stderr
     assert "planted" not in listed.stdout
+    again = _saf("registry", "reindex", "config.yaml", cwd=data.root)
+    assert again.returncode == 0, again.stderr
+    assert "reindexed 0 scripts" in again.stdout
 
 
 def test_only_the_gateway_reaches_the_databases(data):

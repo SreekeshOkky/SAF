@@ -9,8 +9,9 @@ graph with ``saf graph load``; the agent only reads it:
 - ``graph_search(text)``: entities whose name contains the text.
 - ``graph_query(cypher)``, only with ``tools.graph.cypher: true``: read-only Cypher.
   It runs in a read transaction (Neo4j refuses writes there), with a timeout and
-  a row cap, and statements that call procedures, load files or URLs, or switch
-  databases are refused before they reach Neo4j.
+  a row cap. Statements that call procedures, load files or URLs, or switch
+  databases are refused twice: by a keyword filter, then by the plan Neo4j itself
+  makes for the statement (``EXPLAIN``), before anything runs.
 
 Every node SAF loads carries the ``SAF`` label, and the tools see only those.
 """
@@ -35,15 +36,34 @@ FORBIDDEN = re.compile(
     r"\b(apoc|dbms|gds|db)\s*\.",
     re.IGNORECASE,
 )
-_STRINGS = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`")
-_COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+# Strings and comments in one pass, so that whichever starts first wins: a `//` in a
+# string is not a comment, and a quote in a comment does not open a string.
+_QUOTED = re.compile(
+    r"""(?P<string>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`)|//[^\r\n]*|/\*.*?\*/""",
+    re.DOTALL,
+)
+_PREFIX = re.compile(r"^\s*(EXPLAIN|PROFILE)\b", re.IGNORECASE)
+_FORBIDDEN_OPERATORS = ("LoadCSV", "ProcedureCall")
 
 
 def check_cypher(text: str) -> None:
-    bare = _STRINGS.sub("''", _COMMENTS.sub(" ", text))
-    found = FORBIDDEN.search(bare)
+    if re.search(r"\\u", text, re.IGNORECASE):
+        # Neo4j may decode these before it reads the statement, so they could hide a
+        # keyword or close a string.
+        raise ToolError("graph_query does not take \\u escapes; pass the value in params")
+    bare = _QUOTED.sub(lambda m: "''" if m.group("string") else " ", text)
+    found = FORBIDDEN.search(bare) or _PREFIX.search(bare)
     if found:
         raise ToolError(f"graph_query is read-only; {found.group(0).strip()!r} is not allowed")
+
+
+def _operators(plan: dict[str, Any] | None) -> list[str]:
+    if not plan:
+        return []
+    names = [str(plan.get("operatorType", ""))]
+    for child in plan.get("children") or []:
+        names += _operators(child)
+    return names
 
 
 def _plain(value: Any) -> Any:
@@ -100,13 +120,18 @@ class InfraGraph:
         from neo4j import AsyncGraphDatabase
 
         self.driver = AsyncGraphDatabase.driver(
-            self.url, auth=self.auth, connection_timeout=10, max_connection_pool_size=8
+            self.url,
+            auth=self.auth,
+            connection_timeout=10,
+            max_connection_pool_size=8,
+            max_transaction_retry_time=5,
         )
         await self.driver.verify_connectivity()
 
     async def aclose(self) -> None:
         if self.driver is not None:
             await self.driver.close()
+            self.driver = None
 
     # ---- tools -------------------------------------------------------------
 
@@ -187,14 +212,21 @@ class InfraGraph:
             return await self.query(cypher, params)
         raise ToolError(f"no tool named {name}")
 
-    async def _read(self, cypher: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async def _read(
+        self, cypher: str, params: dict[str, Any], limit: int | None = None, check: bool = False
+    ) -> list[dict[str, Any]]:
         from neo4j import READ_ACCESS, unit_of_work
         from neo4j.exceptions import Neo4jError
 
-        limit = self.spec.max_rows
+        limit = limit or self.spec.max_rows
 
         @unit_of_work(timeout=self.spec.timeout)
         async def work(tx):
+            if check:
+                summary = await (await tx.run("EXPLAIN " + cypher, params)).consume()
+                for op in _operators(summary.plan):
+                    if op.startswith(_FORBIDDEN_OPERATORS):
+                        raise ToolError(f"graph_query is read-only; {op} is not allowed")
             result = await tx.run(cypher, params)
             rows = []
             async for record in result:
@@ -213,31 +245,50 @@ class InfraGraph:
             raise ToolError(f"the graph refused the query: {e.code}: {e.message}"[:500]) from e
 
     async def lookup(self, entity: str, depth: int) -> dict[str, Any]:
-        rows = await self._read(
-            f"""MATCH (n:{BASE} {{name: $name}})
-                OPTIONAL MATCH p = (n)-[*1..{depth}]-(m:{BASE})
-                RETURN n, p LIMIT $limit""",
-            {"name": entity, "limit": self.spec.max_rows},
-        )
+        """Walk out from the entity one hop at a time, so the closest nodes come first
+        when ``max_rows`` cuts the answer. Only SAF nodes are followed or returned."""
+        rows = await self._read(f"MATCH (n:{BASE} {{name: $name}}) RETURN n", {"name": entity})
         if not rows:
             return {"note": NOTE, "found": False, "name": entity}
-        nodes: dict[str, dict] = {}
+        nodes: dict[str, dict] = {entity: rows[0]["n"]}
         rels: dict[tuple, dict] = {}
-        for row in rows:
-            nodes[row["n"]["name"]] = row["n"]
-            path = row.get("p")
-            if path:
-                for n in path["nodes"]:
-                    nodes[n["name"]] = n
-                for r in path["relationships"]:
-                    rels[(r["from"], r["type"], r["to"])] = r
+        done: list[str] = []
+        frontier = [entity]
+        room = self.spec.max_rows
+        truncated = False
+        for _ in range(depth):
+            # Relationships back to `done` were returned by an earlier hop. The last
+            # condition keeps one row for a relationship between two frontier nodes.
+            rows = await self._read(
+                f"""MATCH (a:{BASE})-[r]-(b:{BASE})
+                    WHERE a.name IN $frontier AND NOT b.name IN $done
+                      AND (NOT b.name IN $frontier OR startNode(r) = a)
+                    RETURN startNode(r).name AS from, type(r) AS type, endNode(r).name AS to,
+                           properties(r) AS props, b
+                    ORDER BY b.name, type, from LIMIT $limit""",
+                {"frontier": frontier, "done": done, "limit": room + 1},
+                limit=room + 1,
+            )
+            truncated = len(rows) > room
+            rows = rows[:room]
+            room -= len(rows)
+            done += frontier
+            frontier = []
+            for row in rows:
+                b = row.pop("b")
+                if b["name"] not in nodes:
+                    nodes[b["name"]] = b
+                    frontier.append(b["name"])
+                rels[(row["from"], row["type"], row["to"])] = row
+            if truncated or not frontier:
+                break
         return {
             "note": NOTE,
             "found": True,
             "entity": nodes[entity],
             "nodes": [n for k, n in nodes.items() if k != entity],
             "relationships": list(rels.values()),
-            "truncated": len(rows) >= self.spec.max_rows,
+            "truncated": truncated,
         }
 
     async def search(self, text: str, kind: str | None) -> dict[str, Any]:
@@ -250,27 +301,36 @@ class InfraGraph:
         return {"note": NOTE, "entities": [r["n"] for r in rows]}
 
     async def query(self, cypher: str, params: dict[str, Any]) -> dict[str, Any]:
-        rows = await self._read(cypher, params)
+        rows = await self._read(cypher, params, check=True)
         return {"note": NOTE, "rows": rows, "truncated": len(rows) >= self.spec.max_rows}
 
     # ---- operator command (saf graph load) -------------------------------------
 
     async def load(self, data: dict[str, Any], replace: bool = False) -> dict[str, int]:
+        """Load an inventory in one transaction: if any part fails, the graph is unchanged."""
         nodes, edges = validate_inventory(data)
-        async with self.driver.session(database=self.spec.database) as s:
-            await s.run(
-                f"CREATE CONSTRAINT saf_name IF NOT EXISTS FOR (n:{BASE}) REQUIRE n.name IS UNIQUE"
-            )
+
+        async def work(tx) -> None:
             if replace:
-                await s.run(f"MATCH (n:{BASE}) DETACH DELETE n")
+                await (await tx.run(f"MATCH (n:{BASE}) DETACH DELETE n")).consume()
             for node in nodes:
-                await s.run(
-                    f"MERGE (n:{BASE} {{name: $name}}) SET n += $props, n:{node['type']}",
+                result = await tx.run(
+                    f"MERGE (n:{BASE} {{name: $name}}) SET n += $props, n:{node['type']} "
+                    "RETURN labels(n) AS labels",
                     name=node["name"],
                     props=node["props"],
                 )
+                record = await result.single()
+                # A node has one type: drop the label of an earlier one.
+                old = [x for x in record["labels"] if x not in (BASE, node["type"])]
+                if old:
+                    labels = "".join(":`" + x.replace("`", "``") + "`" for x in old)
+                    result = await tx.run(
+                        f"MATCH (n:{BASE} {{name: $name}}) REMOVE n{labels}", name=node["name"]
+                    )
+                    await result.consume()
             for edge in edges:
-                result = await s.run(
+                result = await tx.run(
                     f"""MATCH (a:{BASE} {{name: $from}}), (b:{BASE} {{name: $to}})
                         MERGE (a)-[r:{edge["type"]}]->(b) SET r += $props RETURN count(r) AS n""",
                     **{"from": edge["from"], "to": edge["to"], "props": edge["props"]},
@@ -278,6 +338,14 @@ class InfraGraph:
                 record = await result.single()
                 if not record or record["n"] == 0:
                     raise ValueError(f"edge {edge['from']} -> {edge['to']}: unknown node")
+
+        async with self.driver.session(database=self.spec.database) as s:
+            # Neo4j does not allow schema changes and writes in one transaction.
+            result = await s.run(
+                f"CREATE CONSTRAINT saf_name IF NOT EXISTS FOR (n:{BASE}) REQUIRE n.name IS UNIQUE"
+            )
+            await result.consume()
+            await s.execute_write(work)
         return {"nodes": len(nodes), "edges": len(edges)}
 
 

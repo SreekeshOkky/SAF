@@ -80,7 +80,7 @@ The script registry: scripts that worked, found again by what they were for (Pos
 | --- | --- | --- |
 | `url` | run by `saf up` | A secret reference to `postgresql://user:password@host:5432/db`. Required in the `local` profile and on Kubernetes. |
 | `embedding` | `openai:text-embedding-3-small` | A Pydantic AI embedding model. Its provider's key comes from `credentials` (or the provider's usual environment variable). |
-| `dimensions` | `1536` | Embedding size. Fixed once the table exists. |
+| `dimensions` | `1536` | Embedding size. Fixed once the table exists. Above 2000, searches run without an index. |
 | `namespace` | the config's `name` | Scripts are kept per namespace. |
 | `min_score` | `0.75` | Cosine similarity a script needs to be returned. |
 | `limit` | `3` | Most scripts a search returns. |

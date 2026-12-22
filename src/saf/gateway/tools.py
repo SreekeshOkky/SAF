@@ -7,6 +7,7 @@ the checks (scopes, repositories, tool allowlists, approvals) all stay here.
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import hashlib
 import json
@@ -21,7 +22,13 @@ import httpx
 from ..config.models import McpServer, SAFConfig
 from .github import MAX_RESULT, GitHubBroker, ToolError
 
+RETRY_AFTER = 5.0  # seconds between attempts to reach a database that was down
+
 _UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+class ToolUnavailable(Exception):
+    """The service behind a tool can't be reached right now."""
 
 
 @dataclass
@@ -214,21 +221,43 @@ class GatewayTools:
         self._mcp_tools: dict[str, tuple[str, str]] = {}  # exposed name -> (server, tool)
         self._keys = keys
         self.errors: dict[str, str] = {}
+        self._down: dict[str, float] = {}  # "registry" or "graph" -> last attempt
+        self._reconnect = asyncio.Lock()
+
+    async def _connect(self, source: str) -> bool:
+        broker = getattr(self, source)
+        try:
+            await broker.start()
+        except Exception as e:  # noqa: BLE001 - reported in errors, tried again later
+            self.errors[source] = f"{type(e).__name__}: {e}"[:300]
+            self._down[source] = time.monotonic()
+            try:
+                await broker.aclose()
+            except Exception:  # noqa: BLE001 - it never connected
+                pass
+            return False
+        self.errors.pop(source, None)
+        self._down.pop(source, None)
+        return True
+
+    async def _ensure(self, source: str) -> None:
+        """Connect to a database that was down when the gateway started."""
+        if source not in self._down:
+            return
+        async with self._reconnect:
+            last = self._down.get(source)
+            if last is None:
+                return
+            if time.monotonic() - last < RETRY_AFTER or not await self._connect(source):
+                raise ToolUnavailable(f"the {source} database is unavailable; try again later")
 
     async def start(self) -> None:
         """Connect to the registry, the graph and each MCP server. One that fails is
-        skipped and reported in ``errors`` (and the audit log); the rest still work."""
+        reported in ``errors`` (and the audit log) and the rest still work. The registry
+        and the graph keep their tools and are tried again when one is called."""
         for source in ("registry", "graph"):
-            broker = getattr(self, source)
-            if broker is None:
-                continue
-            try:
-                await broker.start()
-            except Exception as e:  # noqa: BLE001 - report and continue
-                self.errors[source] = f"{type(e).__name__}: {e}"[:300]
-                for name in [n for n, d in self.defs.items() if d.source == source]:
-                    del self.defs[name]
-                setattr(self, source, None)
+            if getattr(self, source) is not None:
+                await self._connect(source)
         for name, server in self.config.mcp.items():
             token = self._keys.get(server.credential) if server.credential else None
             client = self._mcp_given.get(name) or _mcp_client(name, server, token)
@@ -268,6 +297,7 @@ class GatewayTools:
             assert self.github is not None
             result: Any = await self.github.call(name, args)
         elif source in ("registry", "graph"):
+            await self._ensure(source)
             result = await getattr(self, source).call(name, args, session=session)
         else:
             server, tool = self._mcp_tools[name]
