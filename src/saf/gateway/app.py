@@ -77,7 +77,7 @@ _DROP_RESPONSE_HEADERS = {
 def resolve_keys(config: SAFConfig) -> dict[str, str]:
     """Read every credential the config needs. Fails fast if one is missing."""
     keys: dict[str, str] = {}
-    providers = {config.provider, *(canonical_provider(p) for p in config.credentials)}
+    providers = config.key_providers
     upstreams = config.upstreams()
     for provider in providers:
         upstream = upstreams.get(provider)
@@ -136,7 +136,9 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await tools.start()
         for name, error in tools.errors.items():
-            audit.write("mcp.error", server=name, error=error)
+            audit.write(
+                "mcp.error" if name in config.mcp else "tools.error", source=name, error=error
+            )
         audit.write(
             "gateway.start",
             providers=sorted(upstreams.keys() & keys.keys()),
@@ -269,7 +271,7 @@ def create_app(
             return JSONResponse({"error": f"{name} needs a person's approval for this call"}, 403)
         started = time.monotonic()
         try:
-            text = await tools.call(name, args)
+            text = await tools.call(name, args, session=session)
         except ToolError as e:
             audit.write("tool.error", tool=name, session=session, args_sha=digest, error=str(e))
             return JSONResponse({"error": str(e)}, 422)

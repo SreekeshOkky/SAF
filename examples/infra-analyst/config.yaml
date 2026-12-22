@@ -1,0 +1,30 @@
+# An infrastructure analyst with a script registry and a knowledge graph.
+# Run: export ANTHROPIC_API_KEY=... OPENAI_API_KEY=... SAF_CLIENT_TOKEN=$(openssl rand -hex 16)
+#      saf up examples/infra-analyst/config.yaml
+#      saf graph load examples/infra-analyst/inventory.yaml examples/infra-analyst/config.yaml
+#      saf chat examples/infra-analyst/config.yaml
+name: infra-analyst
+profile: compose
+
+agent:
+  model: anthropic:claude-sonnet-5-5
+  instructions: |
+    You answer questions about our servers and databases.
+    Use graph_lookup and graph_search for facts about specific machines.
+    Before writing a script, call registry_search; reuse a match if it fits.
+    After a script works, offer to save it with registry_save.
+
+sandbox: true
+
+credentials:
+  anthropic: {env: ANTHROPIC_API_KEY}
+  openai: {env: OPENAI_API_KEY}        # the registry's embedding model
+
+gateway:
+  client_token: {env: SAF_CLIENT_TOKEN}
+
+tools:
+  registry: {}                         # saf up runs Postgres with pgvector
+  graph: {}                            # saf up runs Neo4j; read-only for the agent
+
+# registry_save is in the default approvals, so a person approves every save.

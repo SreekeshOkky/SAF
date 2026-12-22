@@ -1,0 +1,13 @@
+# Load with: saf graph load inventory.yaml config.yaml
+nodes:
+  - {name: prod-vm-04, type: Server, props: {os: ubuntu-24.04, region: eu-west-1, cpus: 8}}
+  - {name: prod-vm-05, type: Server, props: {os: ubuntu-24.04, region: eu-west-1, cpus: 8}}
+  - {name: mongo-main, type: Database, props: {engine: mongodb, version: "7.0"}}
+  - {name: billing-api, type: Service, props: {team: payments}}
+  - {name: zabbix-01, type: Collector, props: {tool: zabbix}}
+edges:
+  - {from: prod-vm-04, to: mongo-main, type: HOSTS}
+  - {from: prod-vm-05, to: billing-api, type: HOSTS}
+  - {from: billing-api, to: mongo-main, type: USES}
+  - {from: zabbix-01, to: prod-vm-04, type: MONITORS, props: {interval_s: 60}}
+  - {from: zabbix-01, to: prod-vm-05, type: MONITORS, props: {interval_s: 60}}

@@ -27,6 +27,7 @@ import yaml
 from .. import __version__
 from ..config.models import SAFConfig
 from ..sandbox.spec import seccomp_profile
+from .data import DB_ONLY, add_data_services
 
 SOCKET_ROOT = "/run/saf"
 CONFIG_PATH = "/etc/saf/config.yaml"
@@ -50,14 +51,14 @@ COPY pyproject.toml README.md LICENSE NOTICE /src/
 COPY src /src/src
 RUN --mount=type=secret,id=build_ca,required=false \\
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
-    pip install --no-cache-dir --disable-pip-version-check /src
+    pip install --no-cache-dir --disable-pip-version-check "/src[registry,graph]"
 ENTRYPOINT ["saf"]
 """
 DOCKERFILE_FROM_PYPI = """\
 FROM python:3.12-slim
 RUN --mount=type=secret,id=build_ca,required=false \\
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
-    pip install --no-cache-dir --disable-pip-version-check "saf-agent=={version}"
+    pip install --no-cache-dir --disable-pip-version-check "saf-agent[registry,graph]=={version}"
 ENTRYPOINT ["saf"]
 """
 
@@ -121,7 +122,7 @@ def resolve_config(
     resolved = yaml.safe_load(yaml.safe_dump(raw))  # deep copy
     secrets: dict[str, dict] = {}
     creds: dict[str, dict] = {}
-    providers = {config.provider, *config.credentials}
+    providers = config.key_providers
     upstreams = config.upstreams()
     for provider in sorted(providers):
         ref = config.credential_for(provider)
@@ -163,6 +164,9 @@ def resolve_config(
         for mount in sandbox.get("mounts") or []:
             mount["src"] = str(config.resolve_path(mount["src"]))
     resolved.pop("runtime_dir", None)
+    from .data import resolve_data
+
+    resolve_data(config, resolved, secrets, secrets_dir)
     return resolved, secrets
 
 
@@ -314,7 +318,7 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
         "command": gateway_cmd,
         "ports": [f"{config.gateway.bind}:{config.gateway.port}:8080"],
         "networks": ["egress"],
-        "secrets": sorted(secrets),
+        "secrets": sorted(n for n in secrets if n not in DB_ONLY),
         "volumes": [_vol("gateway"), _vol("agent"), cfg_mount, audit_mount["gateway"]],
         "extra_hosts": list(config.compose.extra_hosts),
         "depends_on": {**after_init, "agent": {"condition": "service_healthy"}},
@@ -410,10 +414,12 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
             "healthcheck": _probe(f"{sock['docker']}/docker.sock", "/_ping"),
         }
 
+    networks: dict[str, Any] = {"egress": {}}
+    add_data_services(config, services, networks, out, user, ["gateway"])
     compose: dict[str, Any] = {
         "name": project_name(config),
         "services": services,
-        "networks": {"egress": {}},
+        "networks": networks,
         "volumes": {f"{name}-sock": {} for name in VOLUMES},
     }
     if secrets:

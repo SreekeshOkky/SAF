@@ -85,6 +85,14 @@ def check(config: SAFConfig) -> Trifecta:
             if writes:
                 t.outbound.append(", ".join(writes) + " without approval")
 
+    if config.tools.graph is not None:
+        t.private_data.append("the infrastructure graph")
+    if config.tools.registry is not None:
+        # Earlier sessions wrote these scripts; with saving unapproved, an injected
+        # prompt could have written them.
+        if not config.needs_approval("registry_save"):
+            t.untrusted_content.append("registry scripts saved without approval")
+
     for name, server in config.mcp.items():
         if server.trust.private_data:
             t.private_data.append(f"MCP {name}")

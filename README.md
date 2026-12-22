@@ -11,7 +11,7 @@ That is a complete agent. Every harness feature is a block you add to the same f
 
 SAF turns the architecture from [Building a clustered, sandboxed AI agent](https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/) into a framework, hardened with the recommendations in Anthropic's [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment) guide. It works with any model Pydantic AI supports.
 
-> **Status: alpha (Phase 3).** The `local`, `compose` and `cluster` profiles, approvals, the brokered GitHub tool, MCP servers behind the gateway and Kubernetes manifests work today. See the [roadmap](#roadmap).
+> **Status: alpha (Phase 4).** The `local`, `compose` and `cluster` profiles, approvals, the brokered GitHub tool, MCP servers behind the gateway, Kubernetes manifests, the script registry and the knowledge graph work today. See the [roadmap](#roadmap).
 
 ## The one rule
 
@@ -216,6 +216,22 @@ uv run saf k8s config.yaml         # Kubernetes: writes .saf/k8s/saf.yaml and se
 
 See [docs/cluster.md](docs/cluster.md) for the layout, the manifests and how to use your own Redis.
 
+## Script registry and knowledge graph
+
+Two more brokered tools, from blocks 7 and 8 of the blog post. The gateway holds the database passwords; the agent sees only the tools.
+
+```yaml
+tools:
+  registry: {}      # scripts that worked, found again by intent (Postgres + pgvector)
+  graph: {}         # servers, databases and what depends on what (Neo4j), read-only
+```
+
+- **`registry_search` / `registry_save`**: before writing code the model looks for a script that solved the same task. Saving needs a person's approval by default, so a prompt injection cannot plant code for later sessions, and found scripts still run only in the sandbox. Review and remove entries with `saf registry list | show | remove`.
+- **`graph_lookup` / `graph_search`** (and read-only `graph_query` if you turn on `cypher`): pull the subgraph around `prod-vm-04` into context. You load the graph with `saf graph load inventory.yaml`.
+- With `saf up` both databases run on an internal network that only the gateway joins, with generated passwords. Their data stays in `.saf/data` across `saf down`.
+
+See [docs/registry-and-graph.md](docs/registry-and-graph.md).
+
 ## config.yaml
 
 The `agent:` block is a native [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/) (instructions, model settings, capabilities, output schema...), so anything Pydantic AI supports works there. Every other key is SAF's.
@@ -261,8 +277,8 @@ Read [SECURITY.md](SECURITY.md) for the threat model and what each profile does 
 | 0 (done) | Config schema, gateway with key injection and audit log, executor, Docker and bubblewrap sandboxes, `run_python`, CLI |
 | 1 (done) | `compose` profile: separate hardened containers, no-network services over Unix sockets, Docker secrets, filtered Docker socket proxy, seccomp profile, egress allowlist, budgets, client API |
 | 2 (done) | Approvals over the CLI and API, enforced in the gateway; brokered GitHub tool; MCP servers behind the gateway; lethal-trifecta check |
-| **3 (this release)** | `cluster` profile: Redis bus with shared sessions, approvals and budgets; stateless gateways and agents; executor pool with job takeover; `saf k8s` manifests with gVisor, network policies and an admission policy for sandbox pods |
-| 4 | Script registry (pgvector) and infrastructure knowledge graph (Neo4j) |
+| 3 (done) | `cluster` profile: Redis bus with shared sessions, approvals and budgets; stateless gateways and agents; executor pool with job takeover; `saf k8s` manifests with gVisor, network policies and an admission policy for sandbox pods |
+| **4 (this release)** | Script registry (pgvector) with approved saves, read-only infrastructure knowledge graph (Neo4j), both brokered in the gateway and run by `saf up` on a gateway-only network |
 
 ## Development
 
@@ -276,8 +292,10 @@ uvx ruff check src tests
 
 `tests/test_cluster_stack.py` does the same for the cluster profile and also stops gateways and kills executors mid-job. `tests/test_cluster.py` needs `redis-server`. `tests/test_kubernetes.py` applies the manifests to a real Kubernetes API server when `SAF_K8S_ASSETS` points at the [envtest](https://github.com/kubernetes-sigs/controller-runtime/tree/main/tools/setup-envtest) binaries.
 
+`tests/test_registry_graph.py` starts Postgres (pgvector) and Neo4j containers when the images are present, and `tests/test_data_stack.py` runs both inside a `saf up` stack.
+
 ```bash
-uv run pytest tests/test_stack.py tests/test_cluster_stack.py -q
+uv run pytest tests/test_stack.py tests/test_cluster_stack.py tests/test_data_stack.py -q
 ```
 
 ## License

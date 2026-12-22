@@ -89,6 +89,17 @@ def parse_config(
             "local profile "
             "the agent process uses your machine's network"
         )
+    if not config.is_stack:
+        if config.tools.registry is not None and config.tools.registry.url is None:
+            raise ConfigError(
+                "tools.registry needs `url` in the local profile, for example "
+                "`url: {env: SAF_REGISTRY_URL}` (saf up runs Postgres for you)"
+            )
+        if config.tools.graph is not None and config.tools.graph.url is None:
+            raise ConfigError(
+                "tools.graph needs `url` and `auth` in the local profile "
+                "(saf up runs Neo4j for you)"
+            )
     gh = config.tools.github
     if gh is not None and gh.credential not in config.credentials:
         raise ConfigError(

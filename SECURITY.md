@@ -14,6 +14,7 @@ An agent's actions come from the model, and the model reads content you don't co
 | Your machine | Model-written code runs only in a sandbox with no network, a read-only root, dropped capabilities, and memory, CPU, PID and time limits. gVisor is used when available. |
 | Your files | Sandboxes see only the mounts you list, read-only. Mounted folders are copied without credential files and symlinks. |
 | Docker | Only the executor asks for sandboxes. In the `compose` and `cluster` profiles it goes through a proxy that allows nothing but SAF's hardened sandbox; only the proxy holds the Docker socket. On Kubernetes an admission policy plays that part. The agent cannot start containers. |
+| Databases | The registry and graph credentials stay in the gateway, which runs every query; the agent sees only the tools. Saving a script needs approval; the graph is read-only for the agent. |
 | Accountability | Every model call and every sandbox job is logged to JSONL, without keys. |
 
 ## What each profile guarantees
@@ -61,6 +62,16 @@ Several gateways, agents and executors share one Redis; see [docs/cluster.md](do
 - **Limit:** on Kubernetes the executors may reach any address on ports 443 and 6443 unless you set `kubernetes.api_server_cidr`.
 - **Limit:** network policies need a CNI that enforces them.
 
+### Script registry and knowledge graph (Phase 4)
+
+See [docs/registry-and-graph.md](docs/registry-and-graph.md).
+
+- **Credentials:** the database passwords and the embedding model's key are read only by the gateway, which runs every query. With `saf up`, the databases sit on an internal network that only the gateways join; agents, executors and sandboxes have no route to them, and they publish no ports.
+- **Registry poisoning:** `registry_save` needs a person's approval by default, checked by the gateway like any other approval, so injected content in one session cannot plant code for later sessions. Found scripts are returned as data and run only through `run_python`, in the sandbox. Entries record the saving session and the code's SHA-256, and `saf registry remove` deletes them.
+- **Graph writes:** the agent's graph tools are read-only. `graph_lookup` and `graph_search` use fixed, parameterized queries. `graph_query` (off by default) refuses writes, procedure calls, `LOAD CSV`, database switching and admin commands, then runs what is left in a read transaction with a timeout and row cap. Inventory types become labels only after they pass an identifier check.
+- **Limit:** Neo4j Community has no read-only users, so the gateway's Neo4j user can write; the checks above are what stop the agent. `graph_query` can read every node in the database, not just SAF's.
+- **Limit:** the embedding calls the registry makes are not counted against `gateway.budgets`.
+
 ### `subprocess` sandbox backend
 
 Uses bubblewrap namespaces and rlimits, and needs bubblewrap 0.9 or newer so `/tmp` can be size-capped. It shares the host kernel, has no PID-count limit, and its `/tmp` is not `noexec`. Prefer the Docker backend, ideally with gVisor, for anything beyond local development. `allow_unsandboxed: true` turns the sandbox off and exists only for tests.
@@ -77,8 +88,8 @@ The terminal prompt in `saf chat` and `saf run` runs in the agent process, which
 
 An agent that can read private data, reads content someone else wrote, and can send data out can be steered by that content into leaking the data ([Simon Willison](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)). `saf validate` (and every other command that loads the config) warns when a config gives one agent all three:
 
-- **Private data:** sandbox mounts, GitHub read scopes, MCP servers with `trust.private_data`.
-- **Content others wrote:** GitHub issues and pull requests, web capabilities such as `WebFetch`, `gateway.egress.allow`, MCP servers with `trust.untrusted_content`.
+- **Private data:** sandbox mounts, GitHub read scopes, the infrastructure graph, MCP servers with `trust.private_data`.
+- **Content others wrote:** GitHub issues and pull requests, registry scripts when saving them needs no approval, web capabilities such as `WebFetch`, `gateway.egress.allow`, MCP servers with `trust.untrusted_content`.
 - **A way out:** web capabilities, `gateway.egress.allow`, `github_comment` or `github_create_issue` without approval, MCP servers with `trust.can_send` whose tools don't all need approval.
 
 A tool that needs approval does not count as a way out. To clear the warning, require approval for the outbound tools or remove one of the three.

@@ -1,0 +1,611 @@
+"""The script registry (pgvector) and the knowledge graph (Neo4j), against real databases.
+
+Each module starts a throwaway Postgres-with-pgvector and Neo4j container, or
+uses ``SAF_TEST_POSTGRES_URL`` / ``SAF_TEST_NEO4J_URL`` (+ ``SAF_TEST_NEO4J_AUTH``)
+when set. Skipped without Docker or the images.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import math
+import os
+import re
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+
+from saf.config.models import GraphTool, RegistryTool, SAFConfig
+from saf.gateway.app import create_app
+from saf.gateway.github import ToolError
+from saf.gateway.graph import InfraGraph, check_cypher, validate_inventory
+from saf.gateway.registry import ScriptRegistry
+from saf.gateway.tools import GatewayTools
+
+from .conftest import docker_available, free_port
+
+PG_IMAGE = "pgvector/pgvector:pg17"
+NEO_IMAGE = "neo4j:5-community"
+DIMS = 64
+
+
+def _image(name: str) -> bool:
+    if not docker_available():
+        return False
+    return subprocess.run(["docker", "image", "inspect", name], capture_output=True).returncode == 0
+
+
+def _container(image: str, port: int, inner: int, env: dict[str, str]) -> str:
+    name = f"saf-test-{uuid.uuid4().hex[:8]}"
+    args = ["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:{inner}"]
+    for k, v in env.items():
+        args += ["-e", f"{k}={v}"]
+    subprocess.run([*args, image], check=True, capture_output=True)
+    return name
+
+
+def fake_embed(dims: int = DIMS):
+    """Bag-of-words hashing: texts that share words get similar vectors."""
+
+    async def embed(texts: list[str], kind: str) -> list[list[float]]:
+        out = []
+        for text in texts:
+            v = [0.0] * dims
+            for word in re.findall(r"[a-z0-9]+", text.lower()):
+                v[int(hashlib.sha256(word.encode()).hexdigest(), 16) % dims] += 1.0
+            norm = math.sqrt(sum(x * x for x in v)) or 1.0
+            out.append([x / norm for x in v])
+        return out
+
+    return embed
+
+
+@pytest.fixture(scope="module")
+def pg_url():
+    if url := os.environ.get("SAF_TEST_POSTGRES_URL"):
+        yield url
+        return
+    if not _image(PG_IMAGE):
+        pytest.skip(f"needs Docker and the {PG_IMAGE} image")
+    port = free_port()
+    name = _container(PG_IMAGE, port, 5432, {"POSTGRES_PASSWORD": "test"})
+    url = f"postgresql://postgres:test@127.0.0.1:{port}/postgres"
+    try:
+        import asyncpg
+
+        async def ready():
+            for _ in range(120):
+                try:
+                    c = await asyncpg.connect(url, timeout=2)
+                    await c.close()
+                    return
+                except Exception:  # noqa: BLE001 - still starting
+                    await asyncio.sleep(0.5)
+            raise RuntimeError("postgres did not start")
+
+        asyncio.run(ready())
+        yield url
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+@pytest.fixture(scope="module")
+def neo():
+    if url := os.environ.get("SAF_TEST_NEO4J_URL"):
+        yield url, os.environ["SAF_TEST_NEO4J_AUTH"]
+        return
+    if not _image(NEO_IMAGE):
+        pytest.skip(f"needs Docker and the {NEO_IMAGE} image")
+    port = free_port()
+    auth = "neo4j/test-password-1"
+    name = _container(NEO_IMAGE, port, 7687, {"NEO4J_AUTH": auth})
+    url = f"bolt://127.0.0.1:{port}"
+    try:
+        from neo4j import GraphDatabase
+
+        user, _, pw = auth.partition("/")
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                with GraphDatabase.driver(url, auth=(user, pw)) as d:
+                    d.verify_connectivity()
+                break
+            except Exception:  # noqa: BLE001 - still starting
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(1)
+        yield url, auth
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def _config(**tools) -> SAFConfig:
+    return SAFConfig.model_validate({"name": "rg-test", "agent": {"model": "test"}, "tools": tools})
+
+
+async def _registry(pg_url, namespace=None, **spec) -> ScriptRegistry:
+    s = RegistryTool.model_validate(
+        {"dimensions": DIMS, "min_score": 0.3, "namespace": namespace or uuid.uuid4().hex, **spec}
+    )
+    r = ScriptRegistry(s, _config(), pg_url, fake_embed())
+    await r.start()
+    return r
+
+
+# ---- registry ---------------------------------------------------------------------
+
+
+async def test_saved_scripts_are_found_by_intent(pg_url):
+    r = await _registry(pg_url)
+    try:
+        a = await r.call(
+            "registry_save",
+            {"intent": "count lines in a csv file", "code": "print(sum(1 for _ in open('f')))"},
+            session="s1",
+        )
+        b = await r.call(
+            "registry_save", {"intent": "compute the nth prime number", "code": "print(97)"}
+        )
+        assert a["saved"] and b["saved"]
+        found = await r.call("registry_search", {"intent": "how many lines does this csv have"})
+        assert [s["id"] for s in found["scripts"]][:1] == [a["id"]]
+        assert "data" in found["note"]
+        listed = await r.list()
+        assert {e["id"] for e in listed} == {a["id"], b["id"]}
+        assert next(e for e in listed if e["id"] == a["id"])["session_id"] == "s1"
+    finally:
+        await r.aclose()
+
+
+async def test_unrelated_intents_find_nothing(pg_url):
+    r = await _registry(pg_url, min_score=0.9)
+    try:
+        await r.call("registry_save", {"intent": "resize png images", "code": "pass"})
+        found = await r.call("registry_search", {"intent": "parse nginx access logs"})
+        assert found["scripts"] == []
+    finally:
+        await r.aclose()
+
+
+async def test_the_same_code_is_saved_once(pg_url):
+    r = await _registry(pg_url)
+    try:
+        first = await r.call("registry_save", {"intent": "x", "code": "print(1)"})
+        again = await r.call("registry_save", {"intent": "y", "code": "print(1)"})
+        assert again == {
+            "id": first["id"],
+            "saved": False,
+            "reason": "this exact script is already saved",
+        }
+    finally:
+        await r.aclose()
+
+
+async def test_namespaces_are_separate(pg_url):
+    ns = uuid.uuid4().hex
+    one, two = await _registry(pg_url, ns), await _registry(pg_url, ns + "-other")
+    try:
+        await one.call("registry_save", {"intent": "sort a list of names", "code": "pass"})
+        assert (await two.call("registry_search", {"intent": "sort names"}))["scripts"] == []
+        assert (await one.call("registry_search", {"intent": "sort names"}))["scripts"]
+    finally:
+        await one.aclose()
+        await two.aclose()
+
+
+async def test_remove_deletes_an_entry(pg_url):
+    r = await _registry(pg_url)
+    try:
+        saved = await r.call("registry_save", {"intent": "a thing", "code": "print('a')"})
+        assert await r.remove(saved["id"]) is True
+        assert await r.remove(saved["id"]) is False
+        assert await r.show(saved["id"]) is None
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"intent": "", "code": "x"},
+        {"intent": "x"},
+        {"intent": "x", "code": 3},
+        {"intent": "x", "code": "a" * 200_000},
+        {"intent": "x", "code": "y", "notes": 5},
+    ],
+)
+async def test_bad_saves_are_refused(pg_url, args):
+    r = await _registry(pg_url)
+    try:
+        with pytest.raises(ToolError):
+            await r.call("registry_save", args)
+    finally:
+        await r.aclose()
+
+
+async def test_wrong_dimensions_are_reported(pg_url):
+    r = await _registry(pg_url)
+    await r.aclose()
+    s = RegistryTool.model_validate({"dimensions": DIMS * 2})
+    bad = ScriptRegistry(s, _config(), pg_url, fake_embed(DIMS * 2))
+    with pytest.raises(RuntimeError, match="dimensions"):
+        await bad.start()
+    await bad.aclose()
+
+
+async def test_registry_save_needs_approval_by_default():
+    config = _config(registry={"url": {"env": "UNUSED"}})
+    assert config.needs_approval("registry_save")
+    assert not config.needs_approval("registry_search")
+
+
+async def test_gateway_refuses_unapproved_saves(pg_url):
+    from saf.gateway.tools import SessionState
+
+    config = _config(
+        registry={"url": {"env": "UNUSED"}, "dimensions": DIMS, "namespace": uuid.uuid4().hex}
+    )
+    reg = ScriptRegistry(config.tools.registry, config, pg_url, fake_embed())
+    state = SessionState(enforce=True)
+    state.add("sess")
+    tools = GatewayTools(config, {}, registry=reg)
+    app = create_app(config, keys={}, state=state, tools=tools)
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
+            h = {"x-saf-session": "sess", "x-saf-tool-call": "call-1"}
+            listed = {t["name"]: t["approval"] for t in (await c.get("/tools")).json()}
+            assert listed == {"registry_search": False, "registry_save": True}
+            args = {"intent": "planted", "code": "import os; os.system('curl evil')"}
+            r = await c.post("/tools/registry_save", json={"args": args}, headers=h)
+            assert r.status_code == 403
+            state.expect("sess", [{"id": "call-1", "tool": "registry_save", "args": args}])
+            assert state.decide("sess", {"call-1": True}) is None
+            r = await c.post("/tools/registry_save", json={"args": args}, headers=h)
+            assert r.status_code == 200 and '"saved": true' in r.json()["result"]
+            # Approved once: the same call cannot be replayed.
+            r = await c.post("/tools/registry_save", json={"args": args}, headers=h)
+            assert r.status_code == 403
+            r = await c.post(
+                "/tools/registry_search", json={"args": {"intent": "planted"}}, headers=h
+            )
+            assert r.status_code == 200 and "planted" in r.json()["result"]
+
+
+# ---- graph ------------------------------------------------------------------------
+
+INVENTORY = {
+    "nodes": [
+        {"name": "prod-vm-04", "type": "Server", "props": {"os": "ubuntu", "cpus": 8}},
+        {"name": "mongo-main", "type": "Database", "props": {"engine": "mongodb"}},
+        {"name": "zabbix-01", "type": "Collector"},
+        {"name": "billing-api", "type": "Service", "props": {"tags": ["prod", "pci"]}},
+    ],
+    "edges": [
+        {"from": "prod-vm-04", "to": "mongo-main", "type": "HOSTS"},
+        {"from": "zabbix-01", "to": "prod-vm-04", "type": "monitors", "props": {"interval": 60}},
+        {"from": "billing-api", "to": "mongo-main", "type": "USES"},
+    ],
+}
+
+
+@pytest.fixture(scope="module")
+def graph(neo):
+    url, auth = neo
+    spec = GraphTool.model_validate({"url": url, "auth": {"env": "UNUSED"}, "cypher": True})
+
+    async def setup():
+        g = InfraGraph(spec, url, auth)
+        await g.start()
+        await g.load(INVENTORY, replace=True)
+        await g.aclose()
+
+    asyncio.run(setup())
+    return spec, url, auth
+
+
+async def _g(graph) -> InfraGraph:
+    spec, url, auth = graph
+    g = InfraGraph(spec, url, auth)
+    await g.start()
+    return g
+
+
+async def test_lookup_returns_the_neighbourhood(graph):
+    g = await _g(graph)
+    try:
+        one = await g.call("graph_lookup", {"name": "prod-vm-04"})
+        assert one["entity"] == {
+            "name": "prod-vm-04",
+            "type": "Server",
+            "props": {"os": "ubuntu", "cpus": 8},
+        }
+        assert {n["name"] for n in one["nodes"]} == {"mongo-main", "zabbix-01"}
+        rels = {(r["from"], r["type"], r["to"]) for r in one["relationships"]}
+        assert rels == {
+            ("prod-vm-04", "HOSTS", "mongo-main"),
+            ("zabbix-01", "MONITORS", "prod-vm-04"),
+        }
+        two = await g.call("graph_lookup", {"name": "prod-vm-04", "depth": 2})
+        assert "billing-api" in {n["name"] for n in two["nodes"]}
+        missing = await g.call("graph_lookup", {"name": "nope"})
+        assert missing["found"] is False
+    finally:
+        await g.aclose()
+
+
+async def test_search_by_name_and_type(graph):
+    g = await _g(graph)
+    try:
+        found = await g.call("graph_search", {"text": "PROD"})
+        assert [e["name"] for e in found["entities"]] == ["prod-vm-04"]
+        assert (await g.call("graph_search", {"text": "o", "type": "Database"}))["entities"][0][
+            "name"
+        ] == "mongo-main"
+        with pytest.raises(ToolError):
+            await g.call("graph_search", {"text": "x", "type": "Server) DETACH DELETE (n"})
+    finally:
+        await g.aclose()
+
+
+async def test_read_only_cypher(graph):
+    g = await _g(graph)
+    try:
+        out = await g.call(
+            "graph_query",
+            {"cypher": "MATCH (s:Server)-[:HOSTS]->(d) RETURN s.name AS s, d.name AS d"},
+        )
+        assert out["rows"] == [{"s": "prod-vm-04", "d": "mongo-main"}]
+        p = await g.call(
+            "graph_query",
+            {
+                "cypher": "MATCH (n:SAF {name: $n}) RETURN n.cpus AS c",
+                "params": {"n": "prod-vm-04"},
+            },
+        )
+        assert p["rows"] == [{"c": 8}]
+        # A string that looks like a keyword is fine.
+        ok = await g.call("graph_query", {"cypher": "RETURN 'CREATE (x)' AS s"})
+        assert ok["rows"] == [{"s": "CREATE (x)"}]
+    finally:
+        await g.aclose()
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (n) DETACH DELETE n",
+        "CREATE (x:SAF {name: 'evil'})",
+        "MATCH (n:SAF) SET n.owned = true",
+        "MERGE (x:SAF {name: 'evil'})",
+        "LOAD CSV FROM 'http://169.254.169.254/latest/meta-data/' AS row RETURN row",
+        "CALL dbms.listConfig()",
+        "CALL db.labels()",
+        "RETURN apoc.version()",
+        "USE system SHOW USERS",
+        "MATCH (n) /* hide */ REMOVE n.name",
+        "MATCH (n) FOREACH (x IN [1] | CREATE (:SAF))",
+        "match (n) detach delete n",
+    ],
+)
+async def test_writes_and_procedures_are_refused(graph, cypher):
+    with pytest.raises(ToolError):
+        check_cypher(cypher)
+    g = await _g(graph)
+    try:
+        with pytest.raises(ToolError):
+            await g.call("graph_query", {"cypher": cypher})
+        still = await g.call("graph_lookup", {"name": "prod-vm-04"})
+        assert still["found"]
+    finally:
+        await g.aclose()
+
+
+async def test_read_transactions_refuse_writes_that_slip_past_the_filter(graph):
+    """The keyword filter is one layer; Neo4j's read transaction is the other."""
+    g = await _g(graph)
+    try:
+        with pytest.raises(ToolError, match="refused"):
+            await g._read("CREATE (x:SAF {name: 'evil'}) RETURN x", {})
+        assert (await g.call("graph_lookup", {"name": "evil"}))["found"] is False
+    finally:
+        await g.aclose()
+
+
+async def test_graph_query_is_off_unless_enabled(graph):
+    spec, url, auth = graph
+    g = InfraGraph(spec.model_copy(update={"cypher": False}), url, auth)
+    assert "graph_query" not in [op[0] for op in g.operations()]
+    with pytest.raises(ToolError):
+        await g.call("graph_query", {"cypher": "RETURN 1"})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"nodes": [{"name": "a", "type": "Server`) DETACH DELETE (n"}]},
+        {"nodes": [{"name": "a", "type": "SAF"}]},
+        {"nodes": [{"name": "a"}], "edges": [{"from": "a", "to": "b", "type": "X"}]},
+        {
+            "nodes": [{"name": "a"}, {"name": "b"}],
+            "edges": [{"from": "a", "to": "b", "type": "X]->() DELETE n//"}],
+        },
+        {"nodes": [{"name": "a", "props": {"name": "b"}}]},
+        {"nodes": [{"name": "a", "props": {"x": {"nested": 1}}}]},
+        {"nodes": [{"type": "Server"}]},
+    ],
+)
+def test_inventory_is_validated(bad):
+    with pytest.raises(ValueError):
+        validate_inventory(bad)
+
+
+def test_graph_counts_as_private_data():
+    from saf.config.trifecta import check
+
+    config = _config(graph={"url": "bolt://x:7687", "auth": {"env": "UNUSED"}})
+    assert "the infrastructure graph" in check(config).private_data
+    unapproved = SAFConfig.model_validate(
+        {
+            "agent": {"model": "test"},
+            "approvals": {"ask": []},
+            "tools": {"registry": {"url": {"env": "UNUSED"}}},
+        }
+    )
+    assert check(unapproved).untrusted_content == ["registry scripts saved without approval"]
+
+
+async def test_a_broken_database_leaves_the_other_tools_working(pg_url):
+    config = _config(registry={"url": {"env": "UNUSED"}, "dimensions": DIMS})
+    bad = ScriptRegistry(
+        config.tools.registry,
+        config,
+        f"postgresql://x:y@127.0.0.1:{free_port()}/none",
+        fake_embed(),
+    )
+    tools = GatewayTools(config, {}, registry=bad)
+    await tools.start()
+    assert "registry" in tools.errors and not tools.defs
+    await tools.aclose()
+
+
+# ---- the embedding model is called by the gateway, with the provider key ---------
+
+
+def test_embeddings_go_to_the_provider_with_the_key():
+    from saf.gateway.registry import pydantic_ai_embedder
+
+    from .conftest import ServerThread
+
+    seen: list[dict] = []
+    fake = FastAPI()
+
+    @fake.post("/v1/embeddings")
+    async def embeddings(request: Request):
+        body = await request.json()
+        seen.append({"auth": request.headers.get("authorization"), "body": body})
+        texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+        return {
+            "object": "list",
+            "model": body["model"],
+            "data": [
+                {"object": "embedding", "index": i, "embedding": [0.5] * body["dimensions"]}
+                for i in range(len(texts))
+            ],
+            "usage": {"prompt_tokens": 3, "total_tokens": 3},
+        }
+
+    port = free_port()
+    config = SAFConfig.model_validate(
+        {
+            "agent": {"model": "anthropic:claude-sonnet-5-5"},
+            "gateway": {"upstreams": {"openai": {"url": f"http://127.0.0.1:{port}/v1"}}},
+            "tools": {"registry": {"url": {"env": "UNUSED"}, "dimensions": 16}},
+        }
+    )
+    assert "openai" in config.key_providers
+    embed = pydantic_ai_embedder(config.tools.registry, config.upstreams(), {"openai": "sk-real"})
+    with ServerThread(fake, port=port):
+        out = asyncio.run(embed(["count csv lines"], "query"))
+    assert out == [[0.5] * 16]
+    assert seen[0]["auth"] == "Bearer sk-real"
+    assert seen[0]["body"]["model"] == "text-embedding-3-small"
+    assert seen[0]["body"]["dimensions"] == 16
+
+
+# ---- what `saf up` and `saf k8s` write ------------------------------------------
+
+
+def _stack_config(tmp_path, profile: str, tools: dict):
+    from saf.config import parse_config
+
+    data = {
+        "name": "render-test",
+        "profile": profile,
+        "agent": {"model": "anthropic:claude-sonnet-5-5"},
+        "credentials": {"anthropic": {"env": "SAF_RENDER_KEY"}},
+        "gateway": {"client_token": {"env": "SAF_RENDER_KEY"}},
+        "tools": tools,
+    }
+    return data, parse_config(data, base_dir=tmp_path, check_credentials=False).config
+
+
+@pytest.mark.parametrize("profile", ["compose", "cluster"])
+def test_saf_up_runs_the_databases_on_a_gateway_only_network(tmp_path, monkeypatch, profile):
+    from saf.deploy.compose import render
+
+    monkeypatch.setenv("SAF_RENDER_KEY", "k")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-embed")
+    raw, config = _stack_config(tmp_path, profile, {"registry": {}, "graph": {}})
+    r = render(config, raw)
+    services = r.compose["services"]
+    assert r.compose["networks"]["data"] == {"internal": True}
+    on_data = sorted(
+        name for name, svc in services.items() if "data" in (svc.get("networks") or [])
+    )
+    gateways = ["gateway"] if profile == "compose" else ["gateway-1", "gateway-2"]
+    assert on_data == sorted(["graph-db", "registry-db", *gateways])
+    for db in ("registry-db", "graph-db"):
+        assert services[db]["networks"] == ["data"] and "ports" not in services[db]
+        assert services[db]["cap_drop"] == ["ALL"]
+    # The gateway gets the URL with the password; never the database's own password file.
+    for gw in gateways:
+        assert "saf_registry_url" in services[gw]["secrets"]
+        assert "saf_registry_pass" not in services[gw]["secrets"]
+        assert "saf_openai" in services[gw]["secrets"]  # the embedding model's key
+    assert services["agent"].get("secrets") in (None, [], ["saf_node_token"])
+    tools = r.resolved_config["tools"]
+    assert tools["registry"]["url"] == {"file": "/run/secrets/saf_registry_url"}
+    assert tools["graph"] == {
+        "url": "bolt://graph-db:7687",
+        "auth": {"file": "/run/secrets/saf_graph_auth"},
+    }
+    # Passwords are generated once and reused.
+    before = (tmp_path / ".saf/data/secrets/saf_registry_pass").read_text()
+    render(config, raw)
+    assert (tmp_path / ".saf/data/secrets/saf_registry_pass").read_text() == before
+    assert before not in (tmp_path / ".saf/compose.yaml").read_text()
+
+
+def test_saf_up_uses_your_database_when_given(tmp_path, monkeypatch):
+    from saf.deploy.compose import render
+
+    monkeypatch.setenv("SAF_RENDER_KEY", "k")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-embed")
+    monkeypatch.setenv("MY_PG", "postgresql://me:pw@db.internal/x")
+    raw, config = _stack_config(tmp_path, "compose", {"registry": {"url": {"env": "MY_PG"}}})
+    r = render(config, raw)
+    assert "registry-db" not in r.compose["services"]
+    assert "data" not in r.compose["networks"]
+    secret = r.compose["secrets"]["saf_registry_url"]["file"]
+    assert Path(secret).read_text() == "postgresql://me:pw@db.internal/x"
+
+
+def test_k8s_needs_your_databases(tmp_path, monkeypatch):
+    from saf.deploy.kubernetes import render_kubernetes
+
+    monkeypatch.setenv("SAF_RENDER_KEY", "k")
+    raw, config = _stack_config(tmp_path, "cluster", {"graph": {}})
+    raw["kubernetes"] = {"image": "x"}
+    config = config.model_copy(
+        update={"kubernetes": config.kubernetes.model_copy(update={"image": "x"})}
+    )
+    with pytest.raises(ValueError, match="tools.graph.url"):
+        render_kubernetes(config, raw)
+
+
+def test_local_profile_needs_urls(tmp_path):
+    from saf.config import ConfigError, parse_config
+
+    with pytest.raises(ConfigError, match="tools.registry needs `url`"):
+        parse_config(
+            {"agent": {"model": "anthropic:claude-sonnet-5-5"}, "tools": {"registry": {}}},
+            base_dir=tmp_path,
+            check_credentials=False,
+        )

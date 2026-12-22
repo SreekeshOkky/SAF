@@ -38,6 +38,7 @@ from .compose import (
     project_name,
     service_user,
 )
+from .data import DB_ONLY, add_data_services
 
 REDIS_IMAGE = "redis:7-alpine"
 AUDITED = ("gateway", "executor", "docker-proxy")
@@ -164,7 +165,7 @@ def render_cluster(
     docker_dir = f"{SOCKET_ROOT}/docker"
     docker_vol = f"docker-sock:{docker_dir}"
     key_secrets = sorted(
-        n for n in secrets if n not in ("saf_redis_acl", "saf_bus_executor", "build_ca")
+        n for n in secrets if n not in ("saf_redis_acl", "saf_bus_executor", "build_ca", *DB_ONLY)
     )
 
     services: dict[str, Any] = {}
@@ -327,6 +328,14 @@ def render_cluster(
             "healthcheck": _probe(f"{docker_dir}/docker.sock", "/_ping"),
         }
 
+    add_data_services(
+        config,
+        services,
+        networks,
+        out,
+        user,
+        [f"gateway-{n}" for n in range(1, config.cluster.gateways + 1)],
+    )
     compose: dict[str, Any] = {
         "name": project_name(config),
         "services": services,
