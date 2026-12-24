@@ -103,6 +103,35 @@ def test_policy_refuses_weaker_host_config(policy, change):
 @pytest.mark.parametrize(
     "change",
     [
+        # Docker ignores the case of JSON keys and the last one wins, so each of these
+        # would undo the checked setting even though its value looks empty.
+        {"runtime": ""},
+        {"capdrop": []},
+        {"readonlyrootfs": False},
+        {"securityopt": []},
+        {"memory": 0},
+        {"PIDSLIMIT": 0},
+        {"networkmode": ""},
+        {"binds": None},
+        {"maskedpaths": []},
+        {"Privileged": False},
+        {"LogConfig": {"Type": "json-file", "type": "", "Config": {}}},
+    ],
+)
+def test_policy_refuses_unknown_keys_even_when_empty(policy, change):
+    p, jobs = policy
+    body = good_body(p, jobs)
+    body["HostConfig"].update(change)
+    with pytest.raises(Denied, match="fields not allowed"):
+        p.check_create(body)
+    for key in ("user", "networkdisabled", "hostconfig", "Healthcheck"):
+        with pytest.raises(Denied, match="fields not allowed"):
+            p.check_create({**good_body(p, jobs), key: None})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
         {"Image": "alpine"},
         {"User": "0:0"},
         {"User": "root"},
@@ -430,6 +459,48 @@ async def test_client_api_checks_token_and_session_ids(tmp_path):
         assert r.status_code in (400, 404)
         r = await c.get("/v1/sessions/abc/usage", headers=ok)
         assert r.json()["session_requests"] == 0
+
+
+@pytest.mark.parametrize(
+    "host, origin, status",
+    [
+        ("127.0.0.1:8080", None, 200),
+        ("localhost:8080", None, 200),
+        ("[::1]:8080", None, 200),
+        ("192.168.1.5:8080", None, 200),
+        ("localhost:8080", "http://localhost:8080", 200),
+        # A page that points its own name at 127.0.0.1 (DNS rebinding).
+        ("evil.example:8080", "http://evil.example:8080", 403),
+        ("evil.example:8080", None, 403),
+        ("127.0.0.1.evil.example", None, 403),
+        # A page on another site, or in a sandboxed frame.
+        ("127.0.0.1:8080", "https://evil.example", 403),
+        ("127.0.0.1:8080", "http://localhost:3000", 403),
+        ("127.0.0.1:8080", "null", 403),
+    ],
+)
+async def test_client_api_without_token_refuses_web_pages(tmp_path, host, origin, status):
+    def agent(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"session_id": "abc"})
+
+    async def post(token: str | None) -> int:
+        app = create_client_app(
+            tmp_path / "agent.sock",
+            AuditLog(AuditConfig(sink="none"), "gateway"),
+            Budget(BudgetConfig()),
+            token=token,
+            transport=httpx.MockTransport(agent),
+        )
+        headers = {"host": host, "authorization": f"Bearer {token}"}
+        if origin:
+            headers["origin"] = origin
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+        ) as c:
+            return (await c.post("/v1/sessions", headers=headers)).status_code
+
+    assert await post(None) == status
+    assert await post("t0ken") == 200  # the token already keeps web pages out
 
 
 # ---- generated stack ------------------------------------------------------

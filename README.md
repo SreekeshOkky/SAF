@@ -11,7 +11,7 @@ That is a complete agent. Every harness feature is a block you add to the same f
 
 SAF turns the architecture from [Building a clustered, sandboxed AI agent](https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/) into a framework, hardened with the recommendations in Anthropic's [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment) guide. It works with any model Pydantic AI supports.
 
-> **Status: alpha (Phase 4).** The `local`, `compose` and `cluster` profiles, approvals, the brokered GitHub tool, MCP servers behind the gateway, Kubernetes manifests, the script registry and the knowledge graph work today. See the [roadmap](#roadmap).
+> **Status: alpha (Phase 4).** The `local`, `compose` and `cluster` profiles, approvals, the brokered GitHub tool, MCP servers behind the gateway, Kubernetes manifests, the script registry and the knowledge graph work today. See the [roadmap](#roadmap). Not tested yet: SAF against a live model provider (the tests use a fake one), and the Kubernetes manifests on real nodes (they are tested against a real API server).
 
 **New here?** Open [docs/index.html](docs/index.html) in a browser for the interactive docs: why SAF exists, what each part does, the design decisions, and a builder that writes your `config.yaml`.
 
@@ -96,7 +96,7 @@ uv run saf down config.yaml
 - Sandboxes must use gVisor unless you set `sandbox.allow_runc: true`. They use Docker's default seccomp profile with process tracing, namespace creation, `bpf`, `io_uring` and keyring calls removed.
 - **Egress allowlist.** `gateway.egress.allow` lets agent-side tools (such as a web fetch capability) reach the listed hosts through a CONNECT proxy in the gateway; private and metadata addresses are refused. Sandboxes never get a network.
 - **Budgets.** `gateway.budgets` caps model calls and tokens per session and in total. The gateway counts tokens from the provider's own responses.
-- **Client API.** The gateway listens on `127.0.0.1:8080` by default (`gateway.port`, `gateway.bind`). Set `gateway.client_token: {env: SAF_CLIENT_TOKEN}` to require a bearer token.
+- **Client API.** The gateway listens on `127.0.0.1:8080` by default (`gateway.port`, `gateway.bind`). Set `gateway.client_token: {env: SAF_CLIENT_TOKEN}` to require a bearer token. Without one, the API answers only on `localhost` or an IP address and refuses requests from web pages on other sites.
 
 The stack needs Docker with Compose v2 and, unless you allow runc, [gVisor](https://gvisor.dev/docs/user_guide/install/). `saf up` writes the generated files to `.saf/` next to your config. Keys that come from environment variables are written to `.saf/secrets/` (mode 0600) for Docker to mount, and `saf down` deletes them.
 

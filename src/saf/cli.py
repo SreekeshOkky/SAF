@@ -131,10 +131,29 @@ def doctor(path: Path | None = typer.Argument(None)):
     raise typer.Exit(0 if ok else 1)
 
 
+def _require_credentials(config) -> None:
+    """Stop with a short message when the gateway would fail to start without a key."""
+    upstreams = config.upstreams()
+    missing = []
+    for name in sorted(config.key_providers):
+        ref = config.credential_for(name)
+        if ref is None or ref.is_available():
+            continue
+        # A keyless server needs one only if the config names it (see `resolve_keys`).
+        if name in upstreams and not upstreams[name].requires_key:
+            if name not in config.credentials:
+                continue
+        missing.append(f"{name} ({ref.describe()})")
+    if missing:
+        typer.secho(f"error: credentials not available: {', '.join(missing)}", fg="red", err=True)
+        raise typer.Exit(1)
+
+
 def _run_local(path: Path, *agent_args: str) -> None:
     from .runtime import local_stack, run_agent_process
 
     config = _load(path)
+    _require_credentials(config)
     try:
         with local_stack(config, path.resolve()) as stack:
             code = run_agent_process(stack, *agent_args)
@@ -196,17 +215,7 @@ def up(
     from .deploy.runner import up as compose_up
 
     config = _compose_config(path)
-    missing = [
-        f"{p} ({ref.describe()})"
-        for p in config.key_providers
-        if (ref := config.credential_for(p)) is not None
-        and not ref.is_available()
-        and config.upstreams().get(p) is not None
-        and config.upstreams()[p].requires_key
-    ]
-    if missing:
-        typer.secho(f"error: credentials not available: {', '.join(missing)}", fg="red", err=True)
-        raise typer.Exit(1)
+    _require_credentials(config)
     try:
         rendered = render(config, yaml.safe_load(path.read_text()))
     except ValueError as e:

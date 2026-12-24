@@ -23,7 +23,8 @@ depends_on:
   - "[[remote]]"
   - "[[runtime]]"
   - "[[sandbox-docker]]"
-tested_by: []
+tested_by:
+  - "[[test_e2e]]"
 ---
 
 Public commands (`init`, `validate`, `doctor`, `run`, `chat`, `up`, `k8s`, `down`, `logs`, `status`, `registry`, `graph`) plus hidden ones that are the entry points of the containers and local processes. [[runtime]], [[deploy-compose]], [[deploy-cluster]] and [[deploy-kubernetes]] call the hidden commands by name as strings, so renaming one or an option breaks them without an import error.
