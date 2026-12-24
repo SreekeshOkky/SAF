@@ -1,0 +1,15 @@
+---
+kind: module
+summary: "One conversational turn, which can pause for approvals and roll back."
+tags:
+  - "saf/agent"
+source:
+  - "src/saf/agent/turns.py"
+depends_on: []
+tested_by:
+  - "[[test_harness]]"
+---
+
+The state machine shared by [[agent-session]], [[agent-server]] and [[cluster-agent]]. A turn ends with an answer or with calls waiting for a person, and `answer` resumes it only when there is a decision for exactly the pending calls.
+
+If a resumed run fails, the whole turn is removed from the history, so the session can take a new prompt instead of being stuck. The catch is that an approved tool may already have run although the history no longer shows it.

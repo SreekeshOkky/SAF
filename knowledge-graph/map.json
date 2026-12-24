@@ -1,0 +1,7 @@
+{
+  "map": [
+    { "dir": "src/saf", "ext": [".py"], "per": "file" },
+    { "dir": "tests", "ext": [".py"], "per": "file" }
+  ],
+  "ignore": []
+}

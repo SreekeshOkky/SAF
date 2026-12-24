@@ -57,6 +57,21 @@ jobs:
       - run: uv sync
       - run: uv run pytest tests/test_stack.py tests/test_cluster_stack.py tests/test_data_stack.py -q -rs
 
+  knowledge-graph:
+    # Fails when the vault in knowledge-graph/ and the code disagree.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the merge base must exist
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Check the vault against the code
+        run: uv run --no-project scripts/graph_sync.py --check ${BASE_REF:+--base "origin/$BASE_REF"}
+        env:
+          BASE_REF: ${{ github.base_ref }} # empty on pushes to main
+
   package:
     # Builds the wheel and sdist, checks that the wheel works, and keeps both on the run page.
     runs-on: ubuntu-latest

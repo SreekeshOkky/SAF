@@ -9,3 +9,6 @@ build/
 var/
 .env
 .saf/
+
+# Obsidian settings of whoever opens the vault
+knowledge-graph/.obsidian/*
