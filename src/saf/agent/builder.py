@@ -21,11 +21,11 @@ from pydantic_ai.providers.openai import OpenAIProvider
 
 from ..config.models import SAFConfig
 from ..providers import (
-    OPENAI_COMPATIBLE_ONLY,
     PLACEHOLDER_KEY,
     SESSION_HEADER,
     TOOL_CALL_HEADER,
     canonical_provider,
+    uses_openai_compatible_api,
 )
 from .gateway_tools import GatewayToolset
 from .link import Link, as_link
@@ -68,24 +68,13 @@ def gateway_provider_factory(http_client: httpx2.AsyncClient, base: str = GATEWA
     return factory
 
 
-def _uses_openai_compatible_api(provider: str) -> bool:
-    """True when the model must be reached through an OpenAI-compatible Chat API."""
-    if provider in OPENAI_COMPATIBLE_ONLY:
-        return True
-    try:
-        infer_provider_class(provider)
-    except ValueError:  # a provider Pydantic AI doesn't know, configured in gateway.upstreams
-        return True
-    return False  # an ImportError (missing extra) propagates with its install hint
-
-
 def build_model(config: SAFConfig, gateway: Path | Link) -> Model:
     link = as_link(gateway)
     assert link is not None
     client = gateway_http_client(link, timeout=config.gateway.timeout)
     provider_name, model_name = config.model_name.split(":", 1)
     provider = canonical_provider(provider_name)
-    if _uses_openai_compatible_api(provider):
+    if uses_openai_compatible_api(provider):
         profile = grok_model_profile(model_name) if provider == "xai" else None
         return OpenAIChatModel(
             model_name,

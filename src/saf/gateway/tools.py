@@ -7,6 +7,7 @@ the checks (scopes, repositories, tool allowlists, approvals) all stay here.
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import hashlib
 import json
@@ -21,7 +22,13 @@ import httpx
 from ..config.models import McpServer, SAFConfig
 from .github import MAX_RESULT, GitHubBroker, ToolError
 
+RETRY_AFTER = 5.0  # seconds between attempts to reach a database that was down
+
 _UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+class ToolUnavailable(Exception):
+    """The service behind a tool can't be reached right now."""
 
 
 @dataclass
@@ -182,6 +189,8 @@ class GatewayTools:
         keys: dict[str, str],
         github_transport: httpx.AsyncBaseTransport | None = None,
         mcp_clients: dict[str, Any] | None = None,
+        registry: Any | None = None,
+        graph: Any | None = None,
     ):
         self.config = config
         self.defs: dict[str, ToolDef] = {}
@@ -193,15 +202,62 @@ class GatewayTools:
                 self.defs[op.name] = ToolDef(
                     op.name, op.description, op.parameters, config.needs_approval(op.name), "github"
                 )
+        # The script registry and the knowledge graph connect in start().
+        self.registry = registry
+        if self.registry is None and config.tools.registry is not None:
+            self.registry = make_registry(config, keys)
+        self.graph = graph
+        if self.graph is None and config.tools.graph is not None:
+            self.graph = make_graph(config)
+        for source, broker in (("registry", self.registry), ("graph", self.graph)):
+            if broker is None:
+                continue
+            for op_name, description, parameters in broker.operations():
+                self.defs[op_name] = ToolDef(
+                    op_name, description, parameters, config.needs_approval(op_name), source
+                )
         self._mcp_given = mcp_clients or {}
         self.mcp: dict[str, Any] = {}
         self._mcp_tools: dict[str, tuple[str, str]] = {}  # exposed name -> (server, tool)
         self._keys = keys
         self.errors: dict[str, str] = {}
+        self._down: dict[str, float] = {}  # "registry" or "graph" -> last attempt
+        self._reconnect = asyncio.Lock()
+
+    async def _connect(self, source: str) -> bool:
+        broker = getattr(self, source)
+        try:
+            await broker.start()
+        except Exception as e:  # noqa: BLE001 - reported in errors, tried again later
+            self.errors[source] = f"{type(e).__name__}: {e}"[:300]
+            self._down[source] = time.monotonic()
+            try:
+                await broker.aclose()
+            except Exception:  # noqa: BLE001 - it never connected
+                pass
+            return False
+        self.errors.pop(source, None)
+        self._down.pop(source, None)
+        return True
+
+    async def _ensure(self, source: str) -> None:
+        """Connect to a database that was down when the gateway started."""
+        if source not in self._down:
+            return
+        async with self._reconnect:
+            last = self._down.get(source)
+            if last is None:
+                return
+            if time.monotonic() - last < RETRY_AFTER or not await self._connect(source):
+                raise ToolUnavailable(f"the {source} database is unavailable; try again later")
 
     async def start(self) -> None:
-        """Connect to each MCP server and read its tools. A server that fails is skipped
-        and reported in ``errors`` (and the audit log); the rest still work."""
+        """Connect to the registry, the graph and each MCP server. One that fails is
+        reported in ``errors`` (and the audit log) and the rest still work. The registry
+        and the graph keep their tools and are tried again when one is called."""
+        for source in ("registry", "graph"):
+            if getattr(self, source) is not None:
+                await self._connect(source)
         for name, server in self.config.mcp.items():
             token = self._keys.get(server.credential) if server.credential else None
             client = self._mcp_given.get(name) or _mcp_client(name, server, token)
@@ -233,12 +289,16 @@ class GatewayTools:
                     f"mcp:{name}",
                 )
 
-    async def call(self, name: str, args: dict[str, Any]) -> str:
+    async def call(self, name: str, args: dict[str, Any], session: str | None = None) -> str:
         if name not in self.defs:
             raise ToolError(f"no tool named {name}")
-        if self.defs[name].source == "github":
+        source = self.defs[name].source
+        if source == "github":
             assert self.github is not None
             result: Any = await self.github.call(name, args)
+        elif source in ("registry", "graph"):
+            await self._ensure(source)
+            result = await getattr(self, source).call(name, args, session=session)
         else:
             server, tool = self._mcp_tools[name]
             try:
@@ -249,18 +309,43 @@ class GatewayTools:
             if getattr(out, "is_error", False):
                 raise ToolError(result)
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-        if len(text) > MAX_RESULT:
+        # The registry keeps to the limit itself, by whole scripts: half a script is no use.
+        if len(text) > MAX_RESULT and source != "registry":
             text = text[:MAX_RESULT] + f"\n[cut at {MAX_RESULT} characters]"
         return text
 
     async def aclose(self) -> None:
         if self.github is not None:
             await self.github.aclose()
+        for broker in (self.registry, self.graph):
+            if broker is not None:
+                await broker.aclose()
         for client in self.mcp.values():
             try:
                 await client.__aexit__(None, None, None)
             except Exception:  # noqa: BLE001 - closing on shutdown
                 pass
+
+
+def make_registry(config: SAFConfig, keys: dict[str, str]):
+    from .registry import ScriptRegistry, pydantic_ai_embedder
+
+    spec = config.tools.registry
+    assert spec is not None
+    if spec.url is None:
+        raise RuntimeError("tools.registry.url is not set (saf up sets it for you)")
+    embed = pydantic_ai_embedder(spec, config.upstreams(), keys)
+    return ScriptRegistry(spec, config, spec.url.resolve(), embed)
+
+
+def make_graph(config: SAFConfig):
+    from .graph import InfraGraph
+
+    spec = config.tools.graph
+    assert spec is not None
+    if spec.url is None or spec.auth is None:
+        raise RuntimeError("tools.graph.url and auth are not set (saf up sets them for you)")
+    return InfraGraph(spec, spec.url, spec.auth.resolve())
 
 
 def _mcp_text(out: Any) -> str:

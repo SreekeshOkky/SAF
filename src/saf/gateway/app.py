@@ -33,7 +33,7 @@ from ..providers import (
     canonical_provider,
 )
 from .github import ToolError
-from .tools import GatewayTools, SessionState, args_digest
+from .tools import GatewayTools, SessionState, ToolUnavailable, args_digest
 from .usage import Budget, UsageMeter
 
 MAX_CODE_BYTES = 256_000
@@ -77,7 +77,7 @@ _DROP_RESPONSE_HEADERS = {
 def resolve_keys(config: SAFConfig) -> dict[str, str]:
     """Read every credential the config needs. Fails fast if one is missing."""
     keys: dict[str, str] = {}
-    providers = {config.provider, *(canonical_provider(p) for p in config.credentials)}
+    providers = config.key_providers
     upstreams = config.upstreams()
     for provider in providers:
         upstream = upstreams.get(provider)
@@ -136,7 +136,9 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await tools.start()
         for name, error in tools.errors.items():
-            audit.write("mcp.error", server=name, error=error)
+            audit.write(
+                "mcp.error" if name in config.mcp else "tools.error", source=name, error=error
+            )
         audit.write(
             "gateway.start",
             providers=sorted(upstreams.keys() & keys.keys()),
@@ -269,13 +271,32 @@ def create_app(
             return JSONResponse({"error": f"{name} needs a person's approval for this call"}, 403)
         started = time.monotonic()
         try:
-            text = await tools.call(name, args)
+            text = await tools.call(name, args, session=session)
         except ToolError as e:
             audit.write("tool.error", tool=name, session=session, args_sha=digest, error=str(e))
             return JSONResponse({"error": str(e)}, 422)
         except httpx.HTTPError as e:
             audit.write(
                 "tool.error", tool=name, session=session, args_sha=digest, error=type(e).__name__
+            )
+            return JSONResponse({"error": f"{name} failed: {type(e).__name__}"}, 502)
+        except ToolUnavailable as e:
+            audit.write(
+                "tool.error",
+                tool=name,
+                session=session,
+                args_sha=digest,
+                error=tools.errors.get(tool.source, str(e)),
+            )
+            return JSONResponse({"error": str(e)}, 503)
+        except Exception as e:  # noqa: BLE001 - a database or embedding failure
+            # The details can hold host names, so they go to the audit log only.
+            audit.write(
+                "tool.error",
+                tool=name,
+                session=session,
+                args_sha=digest,
+                error=f"{type(e).__name__}: {e}"[:300],
             )
             return JSONResponse({"error": f"{name} failed: {type(e).__name__}"}, 502)
         audit.write(

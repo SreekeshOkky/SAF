@@ -194,10 +194,81 @@ class GitHubTool(_Strict):
         return v.rstrip("/")
 
 
+class RegistryTool(_Strict):
+    """The script registry (Postgres with pgvector), run by the gateway.
+
+    The agent gets ``registry_search`` to find scripts that solved a similar task
+    before, and ``registry_save`` to keep one. Saving needs a person's approval by
+    default, so a prompt injection cannot plant a script for later sessions.
+    Scripts found here still run only in the sandbox.
+    """
+
+    url: SecretRef | None = None
+    """``postgresql://user:password@host:5432/db``. Leave it out with ``saf up``: it runs
+    Postgres with pgvector and a generated password."""
+    embedding: str = "openai:text-embedding-3-small"
+    """A Pydantic AI embedding model. The gateway calls it with the provider's key."""
+    dimensions: int = Field(default=1536, ge=8, le=4096)
+    namespace: str | None = None
+    """Scripts are kept per namespace. Default: the config's ``name``."""
+    min_score: float = Field(default=0.4, ge=0.0, le=1.0)
+    """Cosine similarity a stored script needs to be returned by a search. It depends on
+    the embedding model: related texts often score only 0.4 to 0.6 with OpenAI's
+    ``text-embedding-3`` models, and higher with many others."""
+    limit: int = Field(default=3, ge=1, le=20)
+    max_code: int = Field(default=64_000, ge=100, le=256_000)
+    """Largest script, in bytes, that can be saved."""
+
+    @field_validator("embedding")
+    @classmethod
+    def _model(cls, v: str) -> str:
+        if ":" not in v:
+            raise ValueError("embedding must be provider:model, e.g. openai:text-embedding-3-small")
+        return v
+
+    @property
+    def embedding_provider(self) -> str:
+        return self.embedding.split(":", 1)[0]
+
+
+class GraphTool(_Strict):
+    """The infrastructure knowledge graph (Neo4j), run by the gateway, read-only.
+
+    Nodes are servers, databases, services and collectors; edges are their
+    dependencies. You load it with ``saf graph load``. The agent can look up an
+    entity's neighbourhood and search names; with ``cypher: true`` it may also
+    run read-only Cypher.
+    """
+
+    url: str | None = None
+    """``bolt://host:7687`` or ``neo4j+s://...``. Leave it out with ``saf up``: it runs
+    Neo4j with a generated password."""
+    auth: SecretRef | None = None
+    """``user/password``, as in ``NEO4J_AUTH``."""
+    database: str = "neo4j"
+    cypher: bool = False
+    """Also give the agent ``graph_query``: read-only Cypher, in a read transaction."""
+    max_depth: int = Field(default=2, ge=1, le=4)
+    max_rows: int = Field(default=200, ge=1, le=5000)
+    timeout: float = 10.0
+
+    @model_validator(mode="after")
+    def _pair(self) -> GraphTool:
+        if (self.url is None) != (self.auth is None):
+            raise ValueError("tools.graph needs both url and auth, or neither (with saf up)")
+        if self.url is not None and not self.url.startswith(
+            ("bolt://", "bolt+s://", "neo4j://", "neo4j+s://")
+        ):
+            raise ValueError("tools.graph.url must be a bolt:// or neo4j:// URL")
+        return self
+
+
 class ToolsConfig(_Strict):
     run_python: RunPythonTool | None = None
     """``None`` means not set: a ``sandbox:`` block then turns it on."""
     github: GitHubTool | None = None
+    registry: RegistryTool | None = None
+    graph: GraphTool | None = None
 
     @field_validator("run_python", mode="before")
     @classmethod
@@ -337,7 +408,8 @@ class ApprovalsConfig(_Strict):
 
     ``ask`` holds tool names or ``fnmatch`` patterns, as the model sees them
     (``run_python``, ``github_comment``, ``docs_*``). When it is not set, SAF asks
-    for every tool that writes: ``github_comment`` and ``github_create_issue``.
+    for every tool that writes: ``github_comment``, ``github_create_issue`` and
+    ``registry_save``.
     """
 
     ask: list[str] | None = None
@@ -350,7 +422,7 @@ class ApprovalsConfig(_Strict):
         return parse_duration(v)
 
 
-DEFAULT_ASK = ("github_comment", "github_create_issue")
+DEFAULT_ASK = ("github_comment", "github_create_issue", "registry_save")
 
 
 class ComposeConfig(_Strict):
@@ -370,6 +442,10 @@ class ComposeConfig(_Strict):
     """Process limit for each SAF service container."""
     extra_hosts: list[str] = Field(default_factory=list)
     """Extra ``host:ip`` entries for the gateway, for example a self-hosted model server."""
+    registry_image: str = "pgvector/pgvector:pg17"
+    """Postgres with pgvector, run for ``tools.registry`` when it has no ``url``."""
+    graph_image: str = "neo4j:5-community"
+    """Neo4j, run for ``tools.graph`` when it has no ``url``."""
 
 
 class BusConfig(_Strict):
@@ -524,7 +600,17 @@ class SAFConfig(_Strict):
     @property
     def has_gateway_tools(self) -> bool:
         """Brokered tools or MCP servers, which the gateway runs for the agent."""
-        return self.tools.github is not None or bool(self.mcp)
+        t = self.tools
+        return any(x is not None for x in (t.github, t.registry, t.graph)) or bool(self.mcp)
+
+    @property
+    def key_providers(self) -> set[str]:
+        """Providers whose keys the gateway needs: the model's, the registry's
+        embedding model's, and every one named in ``credentials``."""
+        found = {self.provider, *(canonical_provider(p) for p in self.credentials)}
+        if self.tools.registry is not None:
+            found.add(canonical_provider(self.tools.registry.embedding_provider))
+        return found
 
     @property
     def run_python_enabled(self) -> bool:

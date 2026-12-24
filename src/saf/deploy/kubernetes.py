@@ -338,7 +338,7 @@ def sandbox_admission_policy(config: SAFConfig) -> list[dict[str, Any]]:
 def _resolved_config(raw: dict[str, Any], config: SAFConfig) -> dict[str, Any]:
     resolved = yaml.safe_load(yaml.safe_dump(raw))
     creds = {}
-    for provider in sorted({config.provider, *config.credentials}):
+    for provider in sorted(config.key_providers):
         if config.credential_for(provider) is not None:
             creds[provider] = {"file": f"/run/saf/gateway/{_key_name(provider)}"}
     resolved["credentials"] = creds
@@ -348,6 +348,11 @@ def _resolved_config(raw: dict[str, Any], config: SAFConfig) -> dict[str, Any]:
     # generates one when the config has none).
     gateway["client_token"] = {"file": "/run/saf/gateway/client-token"}
     gateway["audit"] = {"sink": "stdout"}
+    tools = resolved.get("tools") or {}
+    if config.tools.registry is not None:
+        tools["registry"]["url"] = {"file": "/run/saf/gateway/registry-url"}
+    if config.tools.graph is not None:
+        tools["graph"]["auth"] = {"file": "/run/saf/gateway/graph-auth"}
     resolved["bus"] = {
         "url": {"file": "/run/saf/gateway/bus-url"},
         "prefix": config.bus.prefix,
@@ -398,6 +403,10 @@ def render_kubernetes(
         )
     if config.sandbox is not None and config.sandbox.mounts:
         raise ValueError("sandbox.mounts are not supported on Kubernetes")
+    if config.tools.registry is not None and config.tools.registry.url is None:
+        raise ValueError("on Kubernetes, set tools.registry.url to your Postgres with pgvector")
+    if config.tools.graph is not None and config.tools.graph.url is None:
+        raise ValueError("on Kubernetes, set tools.graph.url and auth to your Neo4j")
     if not k8s.redis and config.bus.url is None:
         raise ValueError("kubernetes.redis is off; set bus.url (and bus.executor_url)")
     out = (out_dir or config.base_dir / ".saf" / "k8s").resolve()
@@ -578,15 +587,23 @@ def render_kubernetes(
     prefix = config.bus.prefix
     gateway_data: dict[str, str] = {}
     key_commands: list[str] = []
-    for provider, ref in sorted(
-        (p, config.credential_for(p)) for p in {config.provider, *config.credentials}
-    ):
+    for provider, ref in sorted((p, config.credential_for(p)) for p in config.key_providers):
         if ref is None:
             continue
         if keys and ref.is_available():
             gateway_data[_key_name(provider)] = ref.resolve()
         else:
             key_commands.append(f"{_key_name(provider)}=<{ref.describe()}>")
+    for key, ref in (
+        ("registry-url", config.tools.registry.url if config.tools.registry else None),
+        ("graph-auth", config.tools.graph.auth if config.tools.graph else None),
+    ):
+        if ref is None:
+            continue
+        if keys and ref.is_available():
+            gateway_data[key] = ref.resolve()
+        else:
+            key_commands.append(f"{key}=<{ref.describe()}>")
     if config.gateway.client_token is not None:
         token = config.gateway.client_token
         if keys and token.is_available():

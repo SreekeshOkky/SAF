@@ -29,6 +29,8 @@ dependencies = [
 groq = ["pydantic-ai-slim[groq]"]
 mistral = ["pydantic-ai-slim[mistral]"]
 harness = ["pydantic-ai-harness"]
+registry = ["asyncpg>=0.29"]
+graph = ["neo4j>=5.20"]
 
 [project.scripts]
 saf = "saf.cli:app"
@@ -38,7 +40,14 @@ Homepage = "https://github.com/SreekeshOkky/SAF"
 Design = "https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "fastmcp-slim[server]"]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "fastmcp-slim[server]",
+    "asyncpg>=0.29",
+    "neo4j>=5.20",
+]
 
 [build-system]
 requires = ["hatchling"]

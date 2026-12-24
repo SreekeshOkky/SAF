@@ -6,6 +6,7 @@ import asyncio
 import os
 import platform
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -197,7 +198,7 @@ def up(
     config = _compose_config(path)
     missing = [
         f"{p} ({ref.describe()})"
-        for p in {config.provider, *config.credentials}
+        for p in config.key_providers
         if (ref := config.credential_for(p)) is not None
         and not ref.is_available()
         and config.upstreams().get(p) is not None
@@ -408,6 +409,152 @@ def agent_server_cmd(
     # The agent has no keys and no host folders, by design.
     config = _load(path, check_credentials=False, check_mounts=False)
     _serve(create_app(config, gateway_socket, executor_socket, egress_socket), socket)
+
+
+registry_app = typer.Typer(help="List, show and remove scripts in the script registry.")
+graph_app = typer.Typer(help="Load the infrastructure knowledge graph.")
+app.add_typer(registry_app, name="registry")
+app.add_typer(graph_app, name="graph")
+
+
+def _in_stack(config, args: list[str], stdin: bytes | None = None) -> None:
+    """Run a ``saf`` command inside a gateway container, which can reach the databases."""
+    from .deploy.compose import project_name
+    from .deploy.runner import ComposeError, _compose_base, compose_file_for
+
+    path = compose_file_for(config)
+    if not path.exists():
+        typer.secho(f"no stack found at {path}; run `saf up` first", fg="red", err=True)
+        raise typer.Exit(1)
+    service = "gateway-1" if config.profile == "cluster" else "gateway"
+    try:
+        base = _compose_base(project_name(config), path)
+    except ComposeError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
+    r = subprocess.run([*base, "exec", "-T", service, *args, "--here"], input=stdin)
+    raise typer.Exit(r.returncode)
+
+
+def _registry_run(path: Path, here: bool, args: list[str], action, embeds: bool = False):
+    """``action(registry)`` runs here (local profile or inside a container), or in the stack."""
+    config = _load(path, check_credentials=False, check_mounts=False)
+    if config.tools.registry is None:
+        typer.secho("this config has no tools.registry", fg="red", err=True)
+        raise typer.Exit(2)
+    if config.is_stack and not here:
+        _in_stack(config, ["saf", "registry", *args, "/etc/saf/config.yaml"])
+    from .gateway.app import resolve_keys
+    from .gateway.tools import make_registry
+
+    async def go():
+        # Only `reindex` embeds; the other commands need no model keys.
+        registry = make_registry(config, resolve_keys(config) if embeds else {})
+        await registry.start()
+        try:
+            return await action(registry)
+        finally:
+            await registry.aclose()
+
+    return asyncio.run(go())
+
+
+@registry_app.command("list")
+def registry_list(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    limit: int = typer.Option(50),
+    here: bool = typer.Option(False, hidden=True),
+):
+    """List saved scripts, newest first."""
+    import json
+
+    rows = _registry_run(path, here, ["list", "--limit", str(limit)], lambda r: r.list(limit))
+    for row in rows:
+        typer.echo(json.dumps(row, default=str))
+
+
+@registry_app.command("show")
+def registry_show(
+    script_id: int,
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    here: bool = typer.Option(False, hidden=True),
+):
+    """Print one saved script with its intent and provenance."""
+    import json
+
+    row = _registry_run(path, here, ["show", str(script_id)], lambda r: r.show(script_id))
+    if row is None:
+        typer.secho(f"no script {script_id}", fg="red", err=True)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(row, default=str, indent=2))
+
+
+@registry_app.command("remove")
+def registry_remove(
+    script_id: int,
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    here: bool = typer.Option(False, hidden=True),
+):
+    """Remove a saved script, for example one that should not be reused."""
+    done = _registry_run(path, here, ["remove", str(script_id)], lambda r: r.remove(script_id))
+    if not done:
+        typer.secho(f"no script {script_id}", fg="red", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"removed script {script_id}")
+
+
+@registry_app.command("reindex")
+def registry_reindex(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    here: bool = typer.Option(False, hidden=True),
+):
+    """Embed again the scripts saved with another embedding model, so searches find them."""
+    count = _registry_run(path, here, ["reindex"], lambda r: r.reindex(), embeds=True)
+    typer.echo(f"reindexed {count} scripts")
+
+
+@graph_app.command("load")
+def graph_load(
+    inventory: Path = typer.Argument(..., help="YAML or JSON with nodes and edges; - for stdin."),
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    replace: bool = typer.Option(False, help="Delete the SAF nodes first."),
+    here: bool = typer.Option(False, hidden=True),
+):
+    """Load (merge) servers, databases, services and their dependencies into the graph."""
+    import yaml
+
+    from .gateway.graph import validate_inventory
+
+    raw = sys.stdin.read() if str(inventory) == "-" else inventory.read_text()
+    try:
+        data = yaml.safe_load(raw)
+        validate_inventory(data)
+    except (yaml.YAMLError, ValueError) as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2) from e
+    config = _load(path, check_credentials=False, check_mounts=False)
+    if config.tools.graph is None:
+        typer.secho("this config has no tools.graph", fg="red", err=True)
+        raise typer.Exit(2)
+    if config.is_stack and not here:
+        args = ["saf", "graph", "load", "-", "/etc/saf/config.yaml"]
+        _in_stack(config, args + (["--replace"] if replace else []), stdin=raw.encode())
+    from .gateway.tools import make_graph
+
+    async def go():
+        graph = make_graph(config)
+        await graph.start()
+        try:
+            return await graph.load(data, replace=replace)
+        finally:
+            await graph.aclose()
+
+    try:
+        counts = asyncio.run(go())
+    except ValueError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(f"loaded {counts['nodes']} nodes and {counts['edges']} edges")
 
 
 @app.command("cluster-gateway", hidden=True)

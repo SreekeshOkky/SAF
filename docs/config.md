@@ -72,6 +72,36 @@ A brokered GitHub tool. The gateway holds the token and makes every call.
 | `credential` | `github` | The `credentials` entry with the token. Use a fine-grained token limited to the same repositories. |
 | `api_url` | `https://api.github.com` | GitHub Enterprise Server: `https://HOST/api/v3`. |
 
+### `tools.registry`
+
+The script registry: scripts that worked, found again by what they were for (Postgres with pgvector). The gateway holds the database password and the embedding key. See [registry-and-graph.md](registry-and-graph.md).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `url` | run by `saf up` | A secret reference to `postgresql://user:password@host:5432/db`. Required in the `local` profile and on Kubernetes. |
+| `embedding` | `openai:text-embedding-3-small` | A Pydantic AI embedding model. Its provider's key comes from `credentials` (or the provider's usual environment variable). |
+| `dimensions` | `1536` | Embedding size. Fixed once the table exists. Above 2000, searches run without an index. |
+| `namespace` | the config's `name` | Scripts are kept per namespace. |
+| `min_score` | `0.4` | Cosine similarity a script needs to be returned. Depends on the model: related texts often score only 0.4 to 0.6 with OpenAI's `text-embedding-3` models, and higher with many others. |
+| `limit` | `3` | Most scripts a search returns. |
+| `max_code` | `64000` | Largest script, in bytes. |
+
+`registry_save` is in the default `approvals.ask`, so saving needs a person's approval.
+
+### `tools.graph`
+
+The infrastructure knowledge graph (Neo4j), read-only for the agent.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `url` | run by `saf up` | `bolt://host:7687` or `neo4j+s://...`. Required with `auth` in the `local` profile and on Kubernetes. |
+| `auth` | run by `saf up` | A secret reference to `user/password`. |
+| `database` | `neo4j` | |
+| `cypher` | `false` | Also give the agent `graph_query`, for read-only Cypher. |
+| `max_depth` | `2` | Deepest `graph_lookup`. |
+| `max_rows` | `200` | Rows returned at most. `graph_query` also stops at about 62,000 characters. |
+| `timeout` | `10` | Seconds per query. |
+
 ## `mcp`
 
 MCP servers the gateway connects to, keyed by a short name (lowercase letters, digits, `_`). The agent sees each tool as `<name>_<tool>`, with characters other than letters, digits, `_` and `-` replaced by `_`. A tool whose name would be longer than 64 characters or is already taken is skipped and reported in the gateway's audit log.
@@ -145,8 +175,10 @@ Settings for `saf up`. All optional.
 | `memory` | `512m` | Memory limit for each SAF service container. |
 | `pids` | `256` | Process limit for each SAF service container. |
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
+| `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
+| `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 
-`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs and secrets to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
+`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs, secrets and database data (`.saf/data`, kept by `saf down`) to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
 
 ## `cluster`
 
