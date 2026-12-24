@@ -913,6 +913,9 @@ def test_saf_up_runs_the_databases_on_a_gateway_only_network(tmp_path, monkeypat
     }
     # Passwords are generated once and reused.
     before = (tmp_path / ".saf/data/secrets/saf_registry_pass").read_text()
+    # A leading "-" would be read as an option by Neo4j's set-initial-password.
+    for name in ("saf_registry_pass", "saf_graph_pass"):
+        assert (tmp_path / ".saf/data/secrets" / name).read_text().strip().isalnum()
     render(config, raw)
     assert (tmp_path / ".saf/data/secrets/saf_registry_pass").read_text() == before
     assert before not in (tmp_path / ".saf/compose.yaml").read_text()
