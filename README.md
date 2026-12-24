@@ -298,6 +298,8 @@ uvx ruff check src tests
 uv run pytest tests/test_stack.py tests/test_cluster_stack.py tests/test_data_stack.py -q
 ```
 
+Every CI run also builds the Python package. Download `saf-agent-dist` from the Artifacts section of a run's page (kept for 14 days, needs a GitHub sign-in), unzip it, and install the wheel with `uv pip install saf_agent-*.whl`. `saf up` needs a clone of the repo until SAF is on PyPI, because it builds its image from the source tree.
+
 ## License
 
 [MIT](LICENSE). The bundled Docker seccomp profile is from [moby/profiles](https://github.com/moby/profiles) under the Apache License 2.0; see [NOTICE](NOTICE).

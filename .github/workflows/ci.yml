@@ -56,3 +56,25 @@ jobs:
           docker pull neo4j:5-community
       - run: uv sync
       - run: uv run pytest tests/test_stack.py tests/test_cluster_stack.py tests/test_data_stack.py -q -rs
+
+  package:
+    # Builds the wheel and sdist, checks that the wheel works, and keeps both on the run page.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv build
+      - name: Validate an example with the installed wheel
+        run: uvx --from dist/*.whl saf validate examples/minimal/config.yaml
+        env:
+          ANTHROPIC_API_KEY: placeholder # validate only checks that it is set
+      - uses: actions/upload-artifact@v7
+        with:
+          name: saf-agent-dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
