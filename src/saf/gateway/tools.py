@@ -309,7 +309,8 @@ class GatewayTools:
             if getattr(out, "is_error", False):
                 raise ToolError(result)
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-        if len(text) > MAX_RESULT:
+        # The registry keeps to the limit itself, by whole scripts: half a script is no use.
+        if len(text) > MAX_RESULT and source != "registry":
             text = text[:MAX_RESULT] + f"\n[cut at {MAX_RESULT} characters]"
         return text
 

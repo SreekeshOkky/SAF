@@ -151,6 +151,19 @@ def canonical_provider(name: str) -> str:
     return PROVIDER_ALIASES.get(name, name)
 
 
+def uses_openai_compatible_api(provider: str) -> bool:
+    """True when the provider must be reached through its OpenAI-compatible API."""
+    from pydantic_ai.providers import infer_provider_class
+
+    if provider in OPENAI_COMPATIBLE_ONLY:
+        return True
+    try:
+        infer_provider_class(provider)
+    except ValueError:  # a provider Pydantic AI doesn't know, configured in gateway.upstreams
+        return True
+    return False  # an ImportError (missing extra) propagates with its install hint
+
+
 def provider_of(model: str) -> str:
     """``'anthropic:claude-sonnet-5-5'`` -> ``'anthropic'``."""
     if ":" not in model:

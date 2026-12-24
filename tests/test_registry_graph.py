@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import os
 import re
@@ -23,7 +24,7 @@ from fastapi import FastAPI, Request
 
 from saf.config.models import GraphTool, RegistryTool, SAFConfig
 from saf.gateway.app import create_app
-from saf.gateway.github import ToolError
+from saf.gateway.github import MAX_RESULT, ToolError
 from saf.gateway.graph import InfraGraph, check_cypher, validate_inventory
 from saf.gateway.registry import ScriptRegistry
 from saf.gateway.tools import GatewayTools, ToolUnavailable
@@ -197,6 +198,23 @@ async def test_namespaces_are_separate(pg_url):
     finally:
         await one.aclose()
         await two.aclose()
+
+
+async def test_scripts_are_returned_whole(pg_url):
+    config = _config(registry={"url": {"env": "UNUSED"}})
+    r = await _registry(pg_url)
+    tools = GatewayTools(config, {}, registry=r)
+    try:
+        # Newlines and quotes grow in JSON, so this passes the limit on a tool result.
+        code = 'print("x")\n' * 5800
+        await r.save("parse the csv report", code, None, "s1")
+        await r.save("parse the csv report", code + "# 2", None, "s1")
+        out = json.loads(await tools.call("registry_search", {"intent": "parse the csv report"}))
+        assert len(out["scripts"]) == 1 and "1 more" in out["left_out"]
+        assert out["scripts"][0]["code"] in (code, code + "# 2")
+        assert sorted(x["uses"] for x in await r.list()) == [0, 1]  # only the returned one
+    finally:
+        await tools.aclose()
 
 
 async def test_remove_deletes_an_entry(pg_url):
@@ -484,6 +502,85 @@ async def test_writes_and_procedures_are_refused(graph, cypher):
         await g.aclose()
 
 
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (db:Database) RETURN db.name",
+        "MATCH (db:Database) WHERE (db.name) = 'x' RETURN db . name",
+        "MATCH (n) RETURN n.start, n1.stop, n.meta.import",
+        "MATCH (n) RETURN n.`set` AS `use`",
+    ],
+)
+def test_names_that_look_like_keywords_are_allowed(cypher):
+    check_cypher(cypher)
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "RETURN apoc.cypher.runFirstColumnSingle('x', {})",
+        "RETURN `apoc`.version()",
+        "RETURN apoc . `cypher` . run ('x')",
+        # A dot that ends a number is not property access.
+        "MATCH (n) WHERE n.x = 1. LOAD CSV FROM 'http://127.0.0.1/x' AS r RETURN r",
+        "MATCH (n) WHERE n.x = 1.CALL db.labels() YIELD label RETURN label",
+        "MATCH (n) WHERE n.x = n.y SET n.z = 1",
+    ],
+)
+def test_property_names_do_not_hide_keywords_or_calls(cypher):
+    with pytest.raises(ToolError):
+        check_cypher(cypher)
+
+
+async def test_a_huge_value_fails_the_query_and_not_the_gateway(graph):
+    import resource
+
+    g = await _g(graph)
+    ticks = 0
+
+    async def tick():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    ticker = asyncio.create_task(tick())
+    started = time.monotonic()
+    try:
+        for cypher in (
+            "RETURN range(1, 10000000) AS r",
+            "UNWIND range(1, 200) AS i RETURN range(1, 200000) AS r",
+        ):
+            with pytest.raises(ToolError):
+                await g.call("graph_query", {"cypher": cypher})
+        assert ticks > (time.monotonic() - started) / 0.05 / 2  # the event loop kept running
+        grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before
+        assert grown < 50_000  # KB
+        assert (await g.call("graph_query", {"cypher": "RETURN 1 AS x"}))["rows"] == [{"x": 1}]
+    finally:
+        ticker.cancel()
+        await g.aclose()
+
+
+async def test_query_rows_are_cut_whole(graph):
+    g = await _g(graph)
+    try:
+        q = "UNWIND range(1, $n) AS i RETURN i"
+        full = await g.call("graph_query", {"cypher": q, "params": {"n": g.spec.max_rows}})
+        assert len(full["rows"]) == g.spec.max_rows and full["truncated"] is False
+        more = await g.call("graph_query", {"cypher": q, "params": {"n": g.spec.max_rows + 1}})
+        assert len(more["rows"]) == g.spec.max_rows and more["truncated"] is True
+        big = await g.call(
+            "graph_query",
+            {"cypher": "UNWIND range(1, 20) AS i RETURN range(1, 2000) AS r"},
+        )
+        assert 0 < len(big["rows"]) < 20 and big["truncated"] is True
+        assert len(json.dumps(big)) <= MAX_RESULT
+    finally:
+        await g.aclose()
+
+
 async def test_read_transactions_refuse_writes_that_slip_past_the_filter(graph):
     """The keyword filter is one layer; Neo4j's read transaction is the other."""
     g = await _g(graph)
@@ -712,6 +809,59 @@ def test_embeddings_go_to_the_provider_with_the_key():
     assert seen[0]["auth"] == "Bearer sk-real"
     assert seen[0]["body"]["model"] == "text-embedding-3-small"
     assert seen[0]["body"]["dimensions"] == 16
+
+
+def test_embeddings_from_a_provider_named_in_the_config():
+    """A provider Pydantic AI doesn't know is called as an OpenAI-compatible server."""
+    from saf.gateway.tools import make_registry
+
+    from .conftest import ServerThread
+
+    seen: list[dict] = []
+    fake = FastAPI()
+
+    @fake.post("/v1/embeddings")
+    async def embeddings(request: Request):
+        body = await request.json()
+        seen.append({"key": request.headers.get("x-lab-key"), "model": body["model"]})
+        return {
+            "object": "list",
+            "model": body["model"],
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.5] * 16}],
+            "usage": {"prompt_tokens": 3, "total_tokens": 3},
+        }
+
+    port = free_port()
+    lab = {
+        "url": f"http://127.0.0.1:{port}/v1",
+        "auth_header": "x-lab-key",
+        "auth_scheme": None,
+    }
+    config = SAFConfig.model_validate(
+        {
+            "agent": {"model": "anthropic:claude-sonnet-5-5"},
+            "gateway": {"upstreams": {"mylab": lab}},
+            "tools": {
+                "registry": {"url": {"env": "PATH"}, "embedding": "mylab:bge", "dimensions": 16}
+            },
+        }
+    )
+    registry = make_registry(config, {"mylab": "lab-key"})
+    with ServerThread(fake, port=port):
+        assert asyncio.run(registry.embed(["x"], "query")) == [[0.5] * 16]
+    assert seen == [{"key": "lab-key", "model": "bge"}]
+
+
+@pytest.mark.parametrize("model", ["mylab:bge", "bedrock:amazon.titan-embed-text-v2:0"])
+def test_an_embedding_provider_the_gateway_cannot_reach_is_a_config_error(tmp_path, model):
+    from saf.config import ConfigError, parse_config
+
+    data = {
+        "agent": {"model": "anthropic:claude-sonnet-5-5"},
+        "tools": {"registry": {"url": {"env": "X"}, "embedding": model}},
+    }
+    with pytest.raises(ConfigError, match="tools.registry.embedding"):
+        parse_config(data, base_dir=tmp_path, check_credentials=False)
 
 
 # ---- what `saf up` and `saf k8s` write ------------------------------------------

@@ -131,7 +131,7 @@ def data(tmp_path_factory):
           openai: {{env: ANTHROPIC_API_KEY}}
         tools:
           registry: {{dimensions: 16}}
-          graph: {{}}
+          graph: {{cypher: true}}
         compose:
           project: {project}
           extra_hosts: ["host.docker.internal:host-gateway"]
@@ -162,6 +162,24 @@ def test_graph_loads_and_the_agent_reads_it_through_the_gateway(data):
     assert status == 200, body
     result = json.loads(json.loads(body)["result"])
     assert {n["name"] for n in result["nodes"]} == {"mongo-main", "zabbix-01"}
+
+
+def test_a_huge_graph_query_does_not_take_down_the_gateway(data):
+    def state() -> str:
+        return subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.StartedAt}}", data.container("gateway")],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    before = state()
+    status, body = data.agent_tool("graph_query", {"cypher": "RETURN range(1, 10000000) AS r"})
+    assert status == 422, body
+    status, body = data.agent_tool("graph_query", {"cypher": "RETURN 1 AS x"})
+    assert status == 200, body
+    assert json.loads(json.loads(body)["result"])["rows"] == [{"x": 1}]
+    assert state() == before
 
 
 def test_registry_search_works_and_unapproved_saves_are_refused(data):

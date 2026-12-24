@@ -211,8 +211,10 @@ class RegistryTool(_Strict):
     dimensions: int = Field(default=1536, ge=8, le=4096)
     namespace: str | None = None
     """Scripts are kept per namespace. Default: the config's ``name``."""
-    min_score: float = Field(default=0.75, ge=0.0, le=1.0)
-    """Cosine similarity a stored script needs to be returned by a search."""
+    min_score: float = Field(default=0.4, ge=0.0, le=1.0)
+    """Cosine similarity a stored script needs to be returned by a search. It depends on
+    the embedding model: related texts often score only 0.4 to 0.6 with OpenAI's
+    ``text-embedding-3`` models, and higher with many others."""
     limit: int = Field(default=3, ge=1, le=20)
     max_code: int = Field(default=64_000, ge=100, le=256_000)
     """Largest script, in bytes, that can be saved."""

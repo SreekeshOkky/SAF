@@ -82,7 +82,7 @@ The script registry: scripts that worked, found again by what they were for (Pos
 | `embedding` | `openai:text-embedding-3-small` | A Pydantic AI embedding model. Its provider's key comes from `credentials` (or the provider's usual environment variable). |
 | `dimensions` | `1536` | Embedding size. Fixed once the table exists. Above 2000, searches run without an index. |
 | `namespace` | the config's `name` | Scripts are kept per namespace. |
-| `min_score` | `0.75` | Cosine similarity a script needs to be returned. |
+| `min_score` | `0.4` | Cosine similarity a script needs to be returned. Depends on the model: related texts often score only 0.4 to 0.6 with OpenAI's `text-embedding-3` models, and higher with many others. |
 | `limit` | `3` | Most scripts a search returns. |
 | `max_code` | `64000` | Largest script, in bytes. |
 
@@ -99,7 +99,7 @@ The infrastructure knowledge graph (Neo4j), read-only for the agent.
 | `database` | `neo4j` | |
 | `cypher` | `false` | Also give the agent `graph_query`, for read-only Cypher. |
 | `max_depth` | `2` | Deepest `graph_lookup`. |
-| `max_rows` | `200` | Rows returned at most. |
+| `max_rows` | `200` | Rows returned at most. `graph_query` also stops at about 62,000 characters. |
 | `timeout` | `10` | Seconds per query. |
 
 ## `mcp`

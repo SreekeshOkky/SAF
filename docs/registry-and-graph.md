@@ -32,7 +32,7 @@ The agent gets two tools:
 
 | Tool | What it does | Approval |
 | --- | --- | --- |
-| `registry_search(intent)` | Embeds the intent and returns the closest saved scripts (cosine similarity, at least `min_score`), with their code, notes and how often they were used. | No |
+| `registry_search(intent)` | Embeds the intent and returns the closest saved scripts (cosine similarity, at least `min_score`), with their code, notes and how often they were used. Scripts are never cut: a match that doesn't fit in the answer is left out. | No |
 | `registry_save(intent, code, notes)` | Embeds the intent and stores the script. The same code is stored once per namespace. | **Yes, by default** |
 
 The flow from the post: before writing code, the model searches the registry. If a script matches, it reads the code and runs it with `run_python`; if not, it writes one, runs it, and may save it.
@@ -46,7 +46,9 @@ What protects you either way:
 - `saf registry list`, `saf registry show ID` and `saf registry remove ID` let you review and remove entries. In the `compose` and `cluster` profiles they run inside the gateway container, the only one that can reach the database.
 - Scripts are kept per `namespace` (default: the config's `name`), so two agents sharing a database don't see each other's scripts.
 
-The embedding model is any Pydantic AI embedding model whose provider SAF has installed (`openai:...` and `google:...` out of the box, or an OpenAI-compatible server through `gateway.upstreams`). The gateway calls it directly with the provider's key; the agent never sees it. `dimensions` must match the model and is fixed once the table exists.
+The embedding model is any Pydantic AI embedding model whose provider SAF has installed (`openai:...` and `google:...` out of the box, or an OpenAI-compatible server named under `gateway.upstreams`, as in `mylab:bge-m3`). The gateway calls it directly with the provider's key; the agent never sees it. `dimensions` must match the model and is fixed once the table exists.
+
+`min_score` decides what counts as a match, and scores differ a lot between models. The default, 0.4, is a starting point for OpenAI's `text-embedding-3` models. Each result carries its `score`, so raise the value if unrelated scripts come back.
 
 Searches only compare scripts embedded with the current model. After you change `embedding`, run `saf registry reindex` to embed the older scripts again.
 
@@ -80,7 +82,7 @@ The agent gets:
 | `graph_search(text, type)` | Entities whose name contains the text, optionally of one type. |
 | `graph_query(cypher, params)` | Only with `cypher: true`. Read-only Cypher. |
 
-`graph_query` has three layers. Statements with writes, procedure calls (`CALL`), `LOAD CSV` (which can fetch URLs), database switching or admin commands are refused by a keyword filter, and then by the plan Neo4j makes for the statement (`EXPLAIN`), before anything runs. `\u` escapes are refused too; pass such values in `params`. What is left runs in a read transaction, which Neo4j itself refuses to write in, with a timeout and a row cap. Neo4j Community has no read-only users, so these checks are what keep the agent from changing the graph; with Enterprise, give the gateway a reader role as well.
+`graph_query` has three layers. Statements with writes, procedure calls (`CALL`), `LOAD CSV` (which can fetch URLs), database switching or admin commands are refused by a keyword filter, and then by the plan Neo4j makes for the statement (`EXPLAIN`), before anything runs. `\u` escapes are refused too; pass such values in `params`. What is left runs in a read transaction, which Neo4j itself refuses to write in, with a timeout and a row cap. Each query runs in a process of its own with a 256 MB memory limit, one at a time, so a statement that returns a huge value fails without harming the gateway (macOS does not enforce the memory limit in the `local` profile). Neo4j Community has no read-only users, so these checks are what keep the agent from changing the graph; with Enterprise, give the gateway a reader role as well.
 
 ## When a database is down
 
@@ -96,5 +98,5 @@ The gateway starts without it and reports the error in its audit log. The tools 
 
 ## Tests
 
-- `tests/test_registry_graph.py` runs the registry and the graph against real Postgres (pgvector) and Neo4j containers: search and save, namespaces, refusing unapproved saves through the gateway, lookups and searches, 12 ways to write or call procedures through `graph_query`, inventory validation, and the files `saf up` writes.
+- `tests/test_registry_graph.py` runs the registry and the graph against real Postgres (pgvector) and Neo4j containers: search and save, namespaces, refusing unapproved saves through the gateway, lookups and searches, ways to write or call procedures through `graph_query`, queries with huge results, inventory validation, and the files `saf up` writes.
 - `tests/test_data_stack.py` brings up a stack with both databases, loads the graph with `saf graph load`, calls the tools from the agent container, checks that only the gateway is on the data network, and checks that the data survives `saf down`.

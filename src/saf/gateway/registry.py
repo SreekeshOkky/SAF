@@ -22,8 +22,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ..config.models import RegistryTool, SAFConfig
-from ..providers import Upstream, canonical_provider
-from .github import ToolError
+from ..providers import Upstream, canonical_provider, uses_openai_compatible_api
+from .github import MAX_RESULT, ToolError
 
 Embed = Callable[[list[str], str], Awaitable[list[list[float]]]]
 """``embed(texts, kind)`` with ``kind`` ``"query"`` or ``"document"``."""
@@ -40,8 +40,13 @@ SEARCH_NOTE = (
 def pydantic_ai_embedder(
     spec: RegistryTool, upstreams: dict[str, Upstream], keys: dict[str, str]
 ) -> Embed:
-    """Embed with a Pydantic AI embedding model, called directly with the provider key."""
+    """Embed with a Pydantic AI embedding model, called directly with the provider key.
+
+    A provider that Pydantic AI doesn't know but that is in ``gateway.upstreams`` is
+    called as an OpenAI-compatible server, as the agent's models are.
+    """
     from pydantic_ai.embeddings import Embedder, infer_embedding_model
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
     from pydantic_ai.providers import infer_provider_class
 
     def factory(name: str):
@@ -52,7 +57,28 @@ def pydantic_ai_embedder(
             kwargs["base_url"] = upstream.url
         return infer_provider_class(name)(**kwargs)  # type: ignore[call-arg]
 
-    embedder = Embedder(infer_embedding_model(spec.embedding, provider_factory=factory))
+    provider = canonical_provider(spec.embedding_provider)
+    if provider in upstreams and uses_openai_compatible_api(provider):
+        from openai import AsyncOpenAI
+        from pydantic_ai.providers.openai import OpenAIProvider
+
+        upstream, key = upstreams[provider], keys.get(provider)
+        headers = {}
+        if key and (upstream.auth_header.lower(), upstream.auth_scheme) != (
+            "authorization",
+            "Bearer",
+        ):
+            headers = {upstream.auth_header.title(): upstream.auth_value(key)}
+        client = AsyncOpenAI(
+            base_url=upstream.url, api_key=key or "unused", default_headers=headers
+        )
+        embedder = Embedder(
+            OpenAIEmbeddingModel(
+                spec.embedding.split(":", 1)[1], provider=OpenAIProvider(openai_client=client)
+            )
+        )
+    else:
+        embedder = Embedder(infer_embedding_model(spec.embedding, provider_factory=factory))
 
     async def embed(texts: list[str], kind: str) -> list[list[float]]:
         settings = {"dimensions": spec.dimensions}
@@ -209,26 +235,32 @@ class ScriptRegistry:
             limit,
         )
         found = [r for r in rows if float(r["score"]) >= self.spec.min_score]
-        if found:
+        scripts: list[dict[str, Any]] = []
+        chars = 0
+        for r in found:
+            script = {
+                "id": r["id"],
+                "intent": r["intent"],
+                "score": round(float(r["score"]), 3),
+                "code": r["code"],
+                "notes": r["notes"],
+                "saved": r["created_at"].isoformat(),
+                "uses": r["uses"] + 1,
+            }
+            # A script is returned whole or not at all. The best one always is.
+            chars += len(dumps(script))
+            if scripts and chars > MAX_RESULT:
+                break
+            scripts.append(script)
+        if scripts:
             await self.pool.execute(
                 f"UPDATE {TABLE} SET uses = uses + 1, last_used = now() WHERE id = ANY($1)",
-                [r["id"] for r in found],
+                [s["id"] for s in scripts],
             )
-        return {
-            "note": SEARCH_NOTE,
-            "scripts": [
-                {
-                    "id": r["id"],
-                    "intent": r["intent"],
-                    "score": round(float(r["score"]), 3),
-                    "code": r["code"],
-                    "notes": r["notes"],
-                    "saved": r["created_at"].isoformat(),
-                    "uses": r["uses"] + 1,
-                }
-                for r in found
-            ],
-        }
+        result: dict[str, Any] = {"note": SEARCH_NOTE, "scripts": scripts}
+        if len(scripts) < len(found):
+            result["left_out"] = f"{len(found) - len(scripts)} more matched but did not fit"
+        return result
 
     async def save(
         self, intent: str, code: str, notes: str | None, session: str | None

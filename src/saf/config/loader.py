@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from ..providers import UNSUPPORTED_PROVIDERS, provider_of
+from ..providers import UNSUPPORTED_PROVIDERS, canonical_provider, provider_of
 from .models import SAFConfig
 from .secrets import SecretRef, find_literal_secrets
 
@@ -99,6 +99,19 @@ def parse_config(
             raise ConfigError(
                 "tools.graph needs `url` and `auth` in the local profile "
                 "(saf up runs Neo4j for you)"
+            )
+    reg = config.tools.registry
+    if reg is not None:
+        embedder = canonical_provider(reg.embedding_provider)
+        if embedder in UNSUPPORTED_PROVIDERS:
+            raise ConfigError(
+                f"tools.registry.embedding: provider {embedder!r} is not supported: "
+                f"{UNSUPPORTED_PROVIDERS[embedder]}"
+            )
+        if embedder not in config.upstreams() and embedder not in config.credentials:
+            raise ConfigError(
+                f"tools.registry.embedding: no upstream is known for provider {embedder!r}; "
+                "add it under gateway.upstreams"
             )
     gh = config.tools.github
     if gh is not None and gh.credential not in config.credentials:
