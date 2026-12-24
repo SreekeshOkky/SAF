@@ -82,6 +82,11 @@ def test_policy_accepts_the_sandbox_spec(policy):
         {"IpcMode": "host"},
         {"Tmpfs": {"/tmp": "rw,size=10g"}},
         {"Tmpfs": {"/tmp": "rw,nosuid,nodev,size=64m"}},
+        # Docker lets the last option win, so these undo noexec, nosuid and nodev.
+        {"Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=64m,exec,suid,dev"}},
+        {"Tmpfs": {"/tmp": "exec,rw,noexec,nosuid,nodev,size=64m"}},
+        {"Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=64m", "/run": "rw"}},
+        {"Tmpfs": {}},
         {"LogConfig": {"Type": "none"}},
         {"LogConfig": {"Type": "json-file", "Config": {"max-size": "500g", "max-file": "1"}}},
         {"LogConfig": {"Type": "json-file", "Config": {"max-size": "junk", "max-file": "1"}}},
@@ -158,11 +163,30 @@ def test_policy_binds(policy):
         f"{jobs}/../x:/s:ro",
         f"{jobs}/a:/proc:ro",
         "relative:/s:ro",
+        f"{jobs}/a:/etc:ro",
+        f"{jobs}/a:/etc/:ro",
+        f"{jobs}/a://etc:ro",
+        f"{jobs}/a:/usr/../etc:ro",
+        f"{jobs}/a:/usr/lib:ro",
+        f"{jobs}/a:/sandbox/:ro",
     ]:
         body = good_body(p, jobs)
         body["HostConfig"]["Binds"] = [bind]
         with pytest.raises(Denied):
             p.check_create(body)
+
+
+def test_policy_binds_configured_mounts(tmp_path):
+    jobs = tmp_path / "jobs"
+    mounts = [{"src": ".", "dst": "/data"}, {"src": ".", "dst": "/etc/"}]
+    p = build_policy(compose_config(tmp_path, sandbox={"mounts": mounts}), str(jobs))
+    body = good_body(p, jobs)
+    body["HostConfig"]["Binds"].append(f"{jobs}/a:/data:ro")
+    p.check_create(body)
+    # Named in the config, but still a mount over a system folder.
+    body["HostConfig"]["Binds"].append(f"{jobs}/a:/etc/:ro")
+    with pytest.raises(Denied, match="destination"):
+        p.check_create(body)
 
 
 @pytest.mark.parametrize(
@@ -473,6 +497,7 @@ async def test_client_api_checks_token_and_session_ids(tmp_path):
         ("evil.example:8080", "http://evil.example:8080", 403),
         ("evil.example:8080", None, 403),
         ("127.0.0.1.evil.example", None, 403),
+        ("evil.localhost:8080", "http://evil.localhost:8080", 403),
         # A page on another site, or in a sandboxed frame.
         ("127.0.0.1:8080", "https://evil.example", 403),
         ("127.0.0.1:8080", "http://localhost:3000", 403),

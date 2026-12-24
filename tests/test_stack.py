@@ -465,6 +465,9 @@ def test_executor_cannot_weaken_the_sandbox(stack):
         print("other-image", create(other))
         # Docker ignores the case of keys, so these would undo the settings above them.
         print("runc-lowercase", create(body(runtime="")))
+        opts = body()["HostConfig"]["Tmpfs"]["/tmp"]
+        print("tmp-exec", create(body(Tmpfs={"/tmp": opts + ",exec,suid,dev"})))
+        print("etc-bind", create(body(Binds=[JOBS + "/x:/etc/:ro"])))
         print("caps-lowercase", create(body(capdrop=[])))
         print("memory-lowercase", create(body(memory=0)))
         folded = create_body(cfg.sandbox, "runsc", Path(JOBS) / "x", [])
@@ -475,7 +478,7 @@ def test_executor_cannot_weaken_the_sandbox(stack):
         """,
     )
     assert results == {k: 403 for k in results}, results
-    assert len(results) == 20
+    assert len(results) == 22
 
 
 def test_executor_cannot_mount_host_paths_through_links(stack):

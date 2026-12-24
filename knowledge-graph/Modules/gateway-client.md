@@ -16,4 +16,4 @@ tested_by:
 
 Creates sessions, forwards turns to the agent's socket, and records which calls the agent showed the client, so that only those can be approved ([[Approvals]]). A decision is recorded before the agent sees it. If the resumed turn fails, the approvals are dropped, because the agent has rolled the turn back.
 
-The optional bearer token covers everything except `/health`. Without a token, `browser_refusal` keeps web pages out: only `localhost` and IP addresses are served as the host (DNS rebinding), and an `Origin` from another site is refused. The cluster always has a token, so it has no such check. [[cluster-client]] serves the same routes for the cluster profile, so a change to the API belongs in both.
+The optional bearer token covers everything except `/health`. Without a token, `browser_refusal` keeps web pages out: only `localhost` (not `*.localhost`) and IP addresses are served as the host (DNS rebinding), and an `Origin` from another site is refused. The cluster always has a token, so it has no such check. [[cluster-client]] serves the same routes for the cluster profile, so a change to the API belongs in both.
