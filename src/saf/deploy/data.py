@@ -49,7 +49,9 @@ def _once(secrets_dir: Path, name: str) -> Path:
     keep.parent.mkdir(exist_ok=True)
     path = keep / name
     if not path.exists():
-        _write_secret(keep, name, pysecrets.token_urlsafe(24))
+        # Hex, because Neo4j's image passes the password as a command argument, and one
+        # that starts with "-" (1 in 64 from ``token_urlsafe``) is read as an option.
+        _write_secret(keep, name, pysecrets.token_hex(24))
     return path
 
 
