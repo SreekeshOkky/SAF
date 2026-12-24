@@ -13,6 +13,8 @@ SAF turns the architecture from [Building a clustered, sandboxed AI agent](https
 
 > **Status: alpha (Phase 4).** The `local`, `compose` and `cluster` profiles, approvals, the brokered GitHub tool, MCP servers behind the gateway, Kubernetes manifests, the script registry and the knowledge graph work today. See the [roadmap](#roadmap).
 
+**New here?** Open [docs/index.html](docs/index.html) in a browser for the interactive docs: why SAF exists, what each part does, the design decisions, and a builder that writes your `config.yaml`.
+
 ## The one rule
 
 **The agent never holds an API key, an internet route, or the Docker socket.**
@@ -125,7 +127,7 @@ approvals:
 
 - **GitHub** gives the agent `github_list_issues`, `github_get_issue`, `github_search_issues`, `github_list_pulls`, `github_get_pull`, `github_get_file`, `github_comment` and `github_create_issue`, filtered by `allow`. The gateway refuses other repositories, search qualifiers that name other repositories, and paths with `..`, and trims results.
 - **MCP servers** appear as `<server>_<tool>`. The gateway holds the connection and the token; the agent never connects to the server. Stdio servers (`command:`) are allowed only in the `local` profile, because in a stack they would run next to the gateway's keys.
-- **Approvals.** Calls to tools in `approvals.ask` (names or patterns such as `notes_*`) pause the turn until a person answers. Without an `ask` list, SAF asks before `github_comment` and `github_create_issue`. `saf chat` and `saf run` show each call with its full arguments and ask y/N. Over the client API, a turn answers `{"status": "needs_approval", "approvals": [{"id", "tool", "args"}]}`, and `POST /v1/sessions/<id>/approvals` with `{"decisions": {"<id>": true}}` resumes it. In the `compose` profile the gateway records each decision and runs an approved gateway tool once, with exactly the arguments the person saw, so a compromised agent cannot approve itself.
+- **Approvals.** Calls to tools in `approvals.ask` (names or patterns such as `notes_*`) pause the turn until a person answers. Without an `ask` list, SAF asks before `github_comment`, `github_create_issue` and `registry_save`. `saf chat` and `saf run` show each call with its full arguments and ask y/N. Over the client API, a turn answers `{"status": "needs_approval", "approvals": [{"id", "tool", "args"}]}`, and `POST /v1/sessions/<id>/approvals` with `{"decisions": {"<id>": true}}` resumes it. In the `compose` profile the gateway records each decision and runs an approved gateway tool once, with exactly the arguments the person saw, so a compromised agent cannot approve itself.
 - **Lethal-trifecta check.** `saf validate` warns when one agent can read private data, reads content others wrote, and can send data out without approval. See [SECURITY.md](SECURITY.md#the-lethal-trifecta).
 
 [Pydantic AI capabilities](https://ai.pydantic.dev) and the [`pydantic-ai-harness`](https://pypi.org/project/pydantic-ai-harness/) collection (`uv sync --extra harness`) go in `agent.capabilities` as usual. They run in the agent process, so in the `compose` profile they have no keys and no network except `gateway.egress.allow`. Tools that need a credential belong in the gateway instead.

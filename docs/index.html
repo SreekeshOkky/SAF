@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SAF interactive docs</title>
+<!-- One self-contained page: open it from disk or serve it as is. The config reference
+     below (#config-keys) is checked against the schema by tests/test_docs.py. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#141517);--plane:light-dark(#e9eaec,#202226);--ink:light-dark(#111214,#f1f1ef);--soft:light-dark(#50545b,#b0b4bb);--line:light-dark(#b9bdc4,#474b53);--card:light-dark(#fff,#141517);--hot:#ff4f00;--dark:light-dark(#111214,#0b0c0d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(36px,5vw,72px) max(5vw,16px)}
+.band>*{max-width:1240px;margin-inline:auto}
+.plane{background:var(--plane)}
+h1,h2,h3{font-weight:500;line-height:1.1;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(32px,4.6vw,52px);margin-block:0 16px;max-width:900px;margin-inline:0}
+h2{font-size:clamp(27px,3.2vw,38px);margin-block:0 12px}
+h3{font-size:20px;margin:0 0 8px;letter-spacing:-.01em}
+p{margin:0 0 14px;max-width:68ch}
+.band>p{margin-inline:auto}.band>p>span,.lead{display:block;max-width:68ch}
+a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--hot);text-decoration-thickness:2px}
+code,pre,.mono{font-family:"Geist Mono",ui-monospace,Menlo,monospace;font-size:.9em}
+code{overflow-wrap:anywhere}
+pre{overflow-x:auto;margin:0;padding:18px;background:var(--dark);color:#f1f1ef;font-size:14px;line-height:1.6}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);display:flex;gap:4px;overflow-x:auto;padding:0 max(5vw,16px)}
+nav a{flex:none;padding:13px 10px;text-decoration:none;font-size:15px;border-bottom:3px solid transparent}
+nav a:hover,nav a.on{border-color:var(--hot)}
+button,select,input[type=search],input[type=text]{font:inherit;color:inherit;min-height:44px;border:1px solid var(--line);background:var(--card);padding:8px 14px;border-radius:0}
+select,input[type=search],input[type=text]{width:100%;font-size:16px}
+button{cursor:pointer}
+button:hover{border-color:var(--ink)}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.seg{display:flex;flex-wrap:wrap;gap:0 -1px}
+.seg button{margin:0 -1px -1px 0}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}
+.top{margin-top:28px}
+/* the map */
+.map{position:relative;margin-top:20px}
+.map svg{display:block;width:100%}
+.node{cursor:pointer}
+.node rect{fill:var(--card);stroke:var(--ink);stroke-width:1.5}
+.node text{fill:var(--ink);font:500 15px Geist,system-ui,sans-serif}
+.node .sub{font-size:13px;font-weight:400;fill:var(--soft)}
+.node.on rect{fill:var(--ink)}.node.on text,.node.on .sub{fill:var(--bg)}
+.node:focus-visible{outline:none}.node:focus-visible rect{stroke:var(--hot);stroke-width:4}
+.edge{stroke:var(--ink);stroke-width:1.5;fill:none}
+.edge.on{stroke:var(--hot);stroke-width:5}
+.zone{fill:none;stroke:var(--soft);stroke-dasharray:5 5}
+.zt{font:13px Geist,system-ui,sans-serif;fill:var(--soft)}
+.step{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:start;background:var(--card);padding:20px;margin-top:16px;min-height:148px}
+.step p{margin:0}.step .n{color:var(--soft);font-size:14px}
+.ctl{display:flex;flex-wrap:wrap;gap:14px 28px;align-items:end;margin-top:22px}
+.ctl>div>span,.lab{display:block;font-size:14px;color:var(--soft);margin-bottom:5px}
+.btns{display:flex;gap:8px}
+/* parts */
+.part{background:var(--card);padding:clamp(18px,3vw,32px);margin-top:16px}
+dl{margin:0}dt{font-weight:600;margin-top:12px}dd{margin:0;color:var(--soft)}
+ul{margin:0;padding-left:20px}li{margin-bottom:6px}
+/* tables */
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:start;font-weight:600;vertical-align:bottom}
+th,td{padding:11px 14px 11px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.v{display:inline-block;padding:2px 9px;font-size:14px;border:1px solid var(--ink);white-space:nowrap}
+.v.o{background:var(--hot);border-color:var(--hot);color:#111}
+.v.l{border-style:dashed}
+.v.s{background:var(--ink);color:var(--bg)}
+details{border-top:1px solid var(--line)}
+details:last-of-type{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:14px 0;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr) 24px;gap:20px;list-style:none;align-items:baseline}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-size:22px;line-height:1;text-align:end}
+details[open]>summary::after{content:"\2212"}
+summary b{font-weight:600}
+summary span{color:var(--soft)}
+.body{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;padding:4px 0 24px}
+.body h4,h4{margin:0 0 4px;font-size:15px;font-weight:600}
+.body p{margin:0;font-size:15px}
+#attacks summary{grid-template-columns:minmax(0,1fr) repeat(3,112px) 24px}
+.ah{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,112px) 24px;gap:20px;font-weight:600;padding:10px 0;font-size:15px}
+/* builder */
+.build{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:36px;align-items:start}
+fieldset{border:0;border-top:1px solid var(--ink);margin:0 0 20px;padding:12px 0 0}
+legend{font-weight:600;padding:0 12px 0 0;font-size:18px}
+.opt{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;padding:8px 0;cursor:pointer;min-height:44px}
+.opt input{width:20px;height:20px;margin:3px 0 0;accent-color:var(--hot)}
+.opt small{display:block;color:var(--soft);font-size:14px;line-height:1.45}
+.opt.off{opacity:.45}
+.out{position:sticky;top:68px}
+.bar{display:flex;justify-content:space-between;align-items:center;margin:18px 0 8px}
+.bar:first-child{margin-top:0}
+.tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}
+.tri div{background:var(--card);padding:10px 12px;font-size:14px;line-height:1.4;color:var(--soft)}
+.tri b{display:block;color:var(--ink)}
+.tri .on{background:var(--ink);color:var(--bg)}.tri .on b{color:var(--bg)}
+.tri.all .on{background:var(--hot);color:#111}.tri.all .on b{color:#111}
+#notes{font-size:15px;margin-top:14px}
+.muted{color:var(--soft);font-size:15px}
+@media(max-width:900px){.build,.three{grid-template-columns:minmax(0,1fr)}.out{position:static}.body{grid-template-columns:minmax(0,1fr);gap:14px}}
+@media(max-width:680px){.two{grid-template-columns:minmax(0,1fr)}
+summary{grid-template-columns:minmax(0,1fr) 20px;gap:4px 12px}summary span{grid-column:1}summary::after{grid-column:2;grid-row:1}
+.ah{display:none}#attacks summary{grid-template-columns:repeat(3,auto) 1fr 20px;gap:8px}#attacks summary b{grid-column:1/5}#attacks summary::after{grid-column:5}#attacks summary span{grid-column:auto;color:var(--ink);font-size:13px}#attacks summary span::before{content:attr(data-p);display:block;color:var(--soft)}
+.step{grid-template-columns:minmax(0,1fr)}
+.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:3px 0}.stack td[data-l]::before{content:attr(data-l) ": ";color:var(--soft)}.stack td:first-child{font-weight:600}}
+@media(min-width:681px){#attacks summary span{color:var(--ink)}}
+@media print{nav,.ctl{display:none}}
+</style>
+</head>
+<body>
+<header class="band plane" id="top">
+  <h1 style="margin-inline:auto">SAF runs an AI agent that never holds your keys, your network or Docker</h1>
+  <p><span>SAF (Sandboxed Agent Framework) puts a <a href="https://ai.pydantic.dev">Pydantic AI</a> agent behind separate trust zones, set up from one <code>config.yaml</code>. Step through a request to see which part does what. The full separation holds in the <code>compose</code> and <code>cluster</code> profiles; <code>local</code> is for trying it out, and its agent process still has your machine’s network.</span></p>
+  <div class="ctl">
+    <div><span>Profile</span><div class="seg" id="wprofile"></div></div>
+    <div><span>Request</span><div class="seg" id="wscene"></div></div>
+  </div>
+  <div class="map" id="wmap"></div>
+  <div class="step"><div aria-live="polite"><div class="n" id="wn"></div><h3 id="wt"></h3><p id="wd"></p></div>
+    <div class="btns"><button id="wprev" type="button">Back</button><button id="wnext" type="button">Next step</button></div></div>
+</header>
+<nav aria-label="Sections" id="nav">
+  <a href="#why">Why</a><a href="#parts">Parts</a><a href="#attacks-section">What it stops</a><a href="#design">Design decisions</a><a href="#build">Choose your setup</a><a href="#start">Run it</a><a href="#reference">Reference</a><a href="#limits">Limits</a>
+</nav>
+
+<section class="band" id="why">
+  <h2>Why this exists</h2>
+  <div class="two">
+    <div>
+      <p>An agent decides what to do from text: your prompt, but also files, web pages, issues and tool output that other people wrote. Any of that text can carry instructions. The model can also simply be wrong. So SAF starts from one assumption: <b>the agent, and any code it writes, may act against you.</b></p>
+      <p>The usual setup is one process that holds the model key, has the internet, and can start containers. If that process is steered, everything it holds goes with it. Telling the model not to misuse those powers is only a request.</p>
+      <p>SAF takes the powers away instead. Each one moves to a different part, and the agent has to ask for each action through a narrow interface that checks and logs it.</p>
+    </div>
+    <div>
+      <h3>Where the design comes from</h3>
+      <p>The architecture follows Sreekesh O S’s post <a href="https://sreekeshokky.in/blog/clustered-sandboxed-ai-agent-architecture/">Building a Sandboxed AI Agent Infrastructure, Block by Block</a>. SAF turns that walk-through into something you configure, and adds the hardening in Anthropic’s guide, <a href="https://code.claude.com/docs/en/agent-sdk/secure-deployment">Securely deploying AI agents</a>.</p>
+      <h3>When you may not need it</h3>
+      <p>If your agent only chats, with no tools, no private data and one trusted user, a plain Pydantic AI script is simpler. SAF earns its extra parts once the agent runs code, reads content from strangers, or acts with your credentials.</p>
+    </div>
+  </div>
+  <h3 class="top">From the post’s eight blocks to SAF</h3>
+  <table class="stack"><thead><tr><th>Block in the post</th><th>The problem it solves</th><th>In SAF</th></tr></thead><tbody id="blocks"></tbody></table>
+</section>
+
+<section class="band plane" id="parts">
+  <h2>The parts, and what each one holds</h2>
+  <p><span>Select a part on the map, or one of the optional parts above it. The dashed area has no route to the internet and no keys, except in the <code>local</code> profile, where every process runs as your own user.</span></p>
+  <div class="ctl"><div><span>Profile</span><div class="seg" id="pprofile"></div></div><div><span>Optional parts</span><div class="seg" id="popt"></div></div></div>
+  <div class="map" id="pmap"></div>
+  <div class="part" id="part" aria-live="polite"></div>
+</section>
+
+<section class="band" id="attacks-section">
+  <h2>What happens when something goes wrong</h2>
+  <p><span>Pick what an attacker controls. Each row is something they would try next, with the result in each profile. Open a row for the reason. These describe the design and its tests, not a formal audit.</span></p>
+  <div class="ctl" style="margin-bottom:18px"><div><span>The attacker controls</span><div class="seg" id="who"></div></div></div>
+  <div id="attacks"></div>
+  <p class="muted top"><span><b>Stopped</b>: another part refuses it, or the power isn’t there. <b>Limited</b>: harder or bounded, but not ruled out. <b>Open</b>: this profile does not prevent it.</span></p>
+</section>
+
+<section class="band plane" id="design">
+  <h2>Design decisions, and what each one costs</h2>
+  <p><span>Every choice here closed off an alternative. Open one to see what was turned down, why, and the price.</span></p>
+  <div class="ctl" style="margin-bottom:18px"><div><span>Show</span><div class="seg" id="dfilter"></div></div></div>
+  <div id="decisions"></div>
+</section>
+
+<section class="band" id="build">
+  <h2>Choose your setup</h2>
+  <p><span>These are the decisions you make. Answer them and the file, the commands and the warnings update as you go. Nothing you enter leaves this page, and it never asks for a key.</span></p>
+  <div class="build top">
+    <form id="form" autocomplete="off"></form>
+    <div class="out">
+      <div class="bar"><h3 style="margin:0">config.yaml</h3><button type="button" data-copy="yaml">Copy</button></div>
+      <pre id="yaml" tabindex="0"></pre>
+      <div class="bar"><h3 style="margin:0">Lethal trifecta check</h3></div>
+      <div class="tri" id="tri"></div>
+      <p class="muted" id="trimsg" style="margin-top:8px"></p>
+      <div class="bar"><h3 style="margin:0">Commands</h3><button type="button" data-copy="cmds">Copy</button></div>
+      <pre id="cmds" tabindex="0"></pre>
+      <ul id="notes"></ul>
+    </div>
+  </div>
+  <h3 class="top">Which profile</h3>
+  <table class="stack"><thead><tr><th>Profile</th><th>Choose it when</th><th>Needs</th><th>Main limit</th></tr></thead><tbody id="profiles"></tbody></table>
+</section>
+
+<section class="band plane" id="start">
+  <h2>Run it</h2>
+  <div class="two">
+    <div><h3>First agent</h3>
+      <p>You need Python 3.11 or newer and <a href="https://docs.astral.sh/uv/">uv</a>. Sandboxed code also needs Docker, or bubblewrap on Linux. SAF is not on PyPI yet, so run it from a clone.</p>
+      <pre tabindex="0">git clone https://github.com/SreekeshOkky/SAF.git
+cd SAF && uv sync
+export ANTHROPIC_API_KEY=...
+
+uv run saf init --sandbox      # writes config.yaml
+uv run saf doctor config.yaml  # checks Docker, gVisor, key
+uv run saf chat config.yaml</pre></div>
+    <div><h3>Call a running stack over HTTP</h3>
+      <p>After <code>saf up</code>, the gateway’s client API is the only way in. A paused turn returns <code>needs_approval</code> with every waiting call and its full arguments.</p>
+      <pre tabindex="0">API=http://127.0.0.1:8080/v1
+AUTH="Authorization: Bearer $SAF_CLIENT_TOKEN"
+
+curl -X POST $API/sessions -H "$AUTH"
+curl -X POST $API/sessions/ID/messages -H "$AUTH" \
+  -d '{"prompt": "What is the 50th prime?"}'
+curl -X POST $API/sessions/ID/approvals -H "$AUTH" \
+  -d '{"decisions": {"CALL_ID": true}}'
+curl $API/sessions/ID/usage -H "$AUTH"
+curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>
+  </div>
+  <h3 class="top">Commands</h3>
+  <table class="stack"><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody id="cli"></tbody></table>
+</section>
+
+<section class="band" id="reference">
+  <h2>Reference</h2>
+  <p><span>Only <code>agent.model</code> is required. An unknown key is an error, so a typo can’t silently turn a protection off.</span></p>
+  <div class="ctl" style="margin:0 auto 14px"><div style="flex:1 1 280px"><label class="lab" for="q">Search config keys</label><input type="search" id="q" placeholder="timeout, approval, memory"></div><div style="flex:0 1 240px"><label class="lab" for="qb">Block</label><select id="qb"></select></div></div>
+  <p class="muted" id="qn" aria-live="polite"></p>
+  <table class="stack"><thead><tr><th style="width:32%">Key</th><th style="width:20%">Default</th><th>Meaning</th></tr></thead><tbody id="keys"></tbody></table>
+  <div class="two top">
+    <div><h3>Model providers</h3><p>Put the prefix before the model name. Only the gateway reads the key. Bedrock and Vertex AI are not supported yet, because they sign requests with a cloud account instead of a key.</p>
+      <table class="stack"><thead><tr><th>Prefix</th><th>Key variable</th></tr></thead><tbody id="provs"></tbody></table></div>
+    <div><h3>How a Docker sandbox is locked down</h3><p>The Docker proxy refuses a sandbox that differs from this shape.</p>
+      <table class="stack"><thead><tr><th>Setting</th><th>What it prevents</th></tr></thead><tbody id="flags"></tbody></table></div>
+  </div>
+</section>
+
+<section class="band plane" id="limits">
+  <h2>Limits to know before you rely on it</h2>
+  <p><span>SAF is alpha. All five planned phases (0 to 4) are built. These gaps are known and open.</span></p>
+  <div class="two top">
+    <ul>
+      <li><b><code>local</code> is not a boundary against a compromised agent process.</b> It contains model-written code, but all three SAF processes run as your user.</li>
+      <li><b><code>run_python</code> approval in <code>compose</code> is checked inside the agent process.</b> The code still runs only in the sandbox. <code>cluster</code> checks it in the gateway.</li>
+      <li><b>The Docker proxy is the most trusted SAF part.</b> A bug in it could expose the Docker daemon.</li>
+      <li><b>Egress is a hostname allowlist without TLS inspection.</b> Domain fronting can get around it. This affects agent-side web tools only, since sandboxes have no network.</li>
+      <li><b>MCP servers started by a command run only in <code>local</code>.</b> In a stack they would sit beside the gateway’s keys.</li>
+    </ul>
+    <ul>
+      <li><b>A cluster job can run twice</b> if its executor dies after running it and before replying.</li>
+      <li><b><code>saf up</code> with <code>cluster</code> still runs on one host.</b> It survives node crashes, not the loss of the host.</li>
+      <li><b>The Kubernetes manifests are tested against a real API server, not real nodes.</b> Network policies also need a CNI that enforces them.</li>
+      <li><b>Embedding calls for the script registry don’t count towards budgets.</b></li>
+      <li><b>The gateway’s Neo4j user can write.</b> Neo4j Community has no read-only users, so SAF’s own checks keep the agent read-only.</li>
+    </ul>
+  </div>
+  <p class="top"><span>Read more: <a href="https://github.com/SreekeshOkky/SAF/blob/main/SECURITY.md">threat model</a>, <a href="https://github.com/SreekeshOkky/SAF/blob/main/docs/cluster.md">cluster guide</a>, <a href="https://github.com/SreekeshOkky/SAF/blob/main/docs/registry-and-graph.md">registry and graph guide</a>, <a href="https://github.com/SreekeshOkky/SAF/tree/main/examples">examples</a>. SAF is MIT licensed.</span></p>
+</section>
+
+<script type="application/json" id="config-keys">
+[
+["name","saf-agent","A label for logs. Also names the Compose project and the registry namespace."],
+["profile","local","local, compose or cluster."],
+["agent","required","A native Pydantic AI agent spec: model, instructions, model_settings, capabilities, output_schema and so on. Only model is required, as provider:model."],
+["credentials.<name>","provider's usual variable","A secret reference, {env: NAME} or {file: PATH}. Read by the gateway only. Literal secrets are rejected."],
+["runtime_dir","./var/run","Where the local gateway and executor put their Unix sockets."],
+["sandbox.backend","docker","docker: one hardened container per run. subprocess: bubblewrap on Linux, local profile only."],
+["sandbox.runtime","auto","auto uses gVisor (runsc) when Docker has it, else runc. runsc fails if gVisor is missing."],
+["sandbox.allow_runc","false","Allow plain runc outside the local profile."],
+["sandbox.image","python:3.12-slim","Image the code runs in. It needs python and coreutils timeout. Add libraries here, because sandboxes can't download them."],
+["sandbox.network","none","Always none. The key exists so the file says so."],
+["sandbox.user","65534:65534","Unprivileged user the code runs as."],
+["sandbox.limits.memory","256m","Memory, with swap disabled."],
+["sandbox.limits.cpus","1","CPUs (docker backend)."],
+["sandbox.limits.pids","128","Processes and threads (docker backend)."],
+["sandbox.limits.timeout","30s","Wall-clock limit for the code."],
+["sandbox.limits.output","1MiB","Bytes kept from stdout and from stderr. The rest is cut."],
+["sandbox.limits.tmp","64m","Size of the writable /tmp, the only place the code can write."],
+["sandbox.mounts","[]","{src, dst} pairs, always read-only. src is relative to the config file and must exist. Not supported on Kubernetes."],
+["sandbox.scrub","true","Copy mounts without credential files, credential folders and symlinks."],
+["sandbox.allow_unsandboxed","false","Let the subprocess backend run without bubblewrap. Tests only."],
+["tools.run_python.enabled","true with sandbox","The sandboxed Python tool. run_python: false turns it off."],
+["tools.run_python.description","none","Extra words added to the description the model sees."],
+["tools.github.repos","required","owner/name or owner/*. The gateway refuses every other repository."],
+["tools.github.allow","issues.read, pulls.read, contents.read","Scopes. Add issues.write to comment and open issues."],
+["tools.github.credential","github","The credentials entry that holds the token. Use a fine-grained token for the same repositories."],
+["tools.github.api_url","https://api.github.com","For GitHub Enterprise Server: https://HOST/api/v3."],
+["tools.registry.url","run by saf up","Secret reference to a Postgres URL. Required in local and on Kubernetes."],
+["tools.registry.embedding","openai:text-embedding-3-small","A Pydantic AI embedding model. The gateway calls it with the provider's key."],
+["tools.registry.dimensions","1536","Embedding size. Fixed once the table exists. Above 2000, searches run without an index."],
+["tools.registry.namespace","the config's name","Scripts are kept per namespace."],
+["tools.registry.min_score","0.4","Cosine similarity a script needs to be returned. Depends on the embedding model."],
+["tools.registry.limit","3","Most scripts a search returns."],
+["tools.registry.max_code","64000","Largest script that can be saved, in bytes."],
+["tools.graph.url","run by saf up","bolt:// or neo4j:// address. Required with auth in local and on Kubernetes."],
+["tools.graph.auth","run by saf up","Secret reference to user/password."],
+["tools.graph.database","neo4j","Neo4j database name."],
+["tools.graph.cypher","false","Also give the agent graph_query, for read-only Cypher over the whole database."],
+["tools.graph.max_depth","2","Deepest graph_lookup, up to 4."],
+["tools.graph.max_rows","200","Most rows returned."],
+["tools.graph.timeout","10","Seconds per query."],
+["mcp.<name>.url","one of url, command","Streamable HTTP endpoint. A URL ending in /sse uses SSE."],
+["mcp.<name>.command","one of url, command","A stdio server, as a list. local profile only."],
+["mcp.<name>.env","{}","Environment for a stdio server, which inherits none of yours. No secrets here."],
+["mcp.<name>.credential","none","A credentials entry, sent as a bearer token (HTTP) or as credential_env (stdio)."],
+["mcp.<name>.credential_env","MCP_TOKEN","Variable that carries the credential to a stdio server."],
+["mcp.<name>.tools","all","Only these tools, as names or patterns."],
+["mcp.<name>.trust.private_data","true","Its tools return data that should not leave."],
+["mcp.<name>.trust.untrusted_content","true","Its tools return text other people wrote."],
+["mcp.<name>.trust.can_send","true","Its tools can send data out."],
+["mcp.<name>.timeout","60s","Per-request timeout."],
+["approvals.ask","github_comment, github_create_issue, registry_save","Tool names or patterns that need a person's yes. Setting it replaces the default list, so repeat the entries you want to keep."],
+["approvals.timeout","1h","Pending approvals expire after this long. Write it in seconds or minutes, such as 60m."],
+["gateway.port","8080","Client API port on the host. Cluster gateway n uses port + n - 1."],
+["gateway.bind","127.0.0.1","Host address the client API is published on. Set client_token before changing it."],
+["gateway.client_token","none; generated in cluster","Secret reference. Clients must then send it as a bearer token."],
+["gateway.egress.allow","[]","Hosts agent-side tools may reach, such as docs.python.org or *.wikipedia.org. Enforced in compose and cluster."],
+["gateway.egress.ports","[443]","Ports allowed for those hosts."],
+["gateway.egress.allow_private","false","Allow hosts that resolve to private, loopback or link-local addresses."],
+["gateway.budgets.session_requests","none","Model calls per session. Further calls get HTTP 429."],
+["gateway.budgets.session_tokens","none","Input plus output tokens per session, from the provider's own counts."],
+["gateway.budgets.total_tokens","none","Tokens across all sessions. In local and compose, since the gateway started."],
+["gateway.audit.sink","jsonl","jsonl, stdout or none."],
+["gateway.audit.path","./var/audit","Audit folder in local. saf up writes to .saf/audit/<service>/ instead."],
+["gateway.timeout","600s","Upstream request timeout."],
+["gateway.upstreams.<name>.url","built in","Provider base URL. Required for a new provider."],
+["gateway.upstreams.<name>.auth_header","authorization","Header that carries the key."],
+["gateway.upstreams.<name>.auth_scheme","Bearer","Word before the key, or null for the bare key."],
+["gateway.upstreams.<name>.default_env","none","Variable to read when credentials has no entry."],
+["gateway.upstreams.<name>.requires_key","true","Set false for a self-hosted server without a key."],
+["gateway.upstreams.<name>.allowed_methods","[POST]","HTTP methods the gateway forwards."],
+["gateway.upstreams.<name>.allowed_paths","inference paths only","Path patterns that may carry your key. Everything else gets a 403."],
+["compose.project","saf-<name>","Docker Compose project name."],
+["compose.image","saf-agent:local","Image for the SAF services."],
+["compose.build","true","Build the image from this checkout. Set false to use a published one."],
+["compose.build_ca","none","CA certificate to trust during the build, behind a TLS-inspecting proxy."],
+["compose.memory","512m","Memory limit per SAF service."],
+["compose.pids","256","Process limit per SAF service."],
+["compose.extra_hosts","[]","Extra host:ip entries for the gateway, such as host.docker.internal:host-gateway."],
+["compose.registry_image","pgvector/pgvector:pg17","Registry database image."],
+["compose.graph_image","neo4j:5-community","Graph database image."],
+["cluster.gateways","2","Gateway nodes."],
+["cluster.agents","2","Agent nodes."],
+["cluster.executors","2","Executor nodes."],
+["cluster.node_token","generated","Secret shared by gateways and agents."],
+["cluster.job_grace","30","Seconds without a renewal before another executor takes a job over."],
+["bus.url","run by SAF","Secret reference to your own Redis, for the gateways."],
+["bus.executor_url","bus.url","The executors' Redis URL. Give them a user limited to the job keys."],
+["bus.prefix","saf","Redis key prefix."],
+["kubernetes.image","required for saf k8s","The SAF image your cluster pulls. Build it from the repo's Dockerfile."],
+["kubernetes.namespace","saf","Namespace for the SAF pods."],
+["kubernetes.sandbox_namespace","saf-sandbox","Namespace for sandbox pods."],
+["kubernetes.runtime_class","gvisor","RuntimeClass sandbox pods must use."],
+["kubernetes.create_runtime_class","true","Write the RuntimeClass. Turn off where the platform has one."],
+["kubernetes.runtime_handler","runsc","The RuntimeClass handler."],
+["kubernetes.services_use_runtime_class","true","Run the SAF pods under gVisor too."],
+["kubernetes.api_server_cidr","none","API server address range. Recommended: it limits the executors' egress."],
+["kubernetes.redis","true","Run Redis in the namespace. Turn off and set bus.url to use yours."],
+["kubernetes.memory","512Mi","Memory limit per SAF pod."]
+]
+</script>
+<script>
+{
+const $=i=>document.getElementById(i);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+// `code` in the data below becomes <code>.
+const md=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>');
+const PROFILES=[['local','local'],['compose','compose'],['cluster','cluster']];
+function seg(id,items,value,fn){
+  const el=$(id);
+  el.innerHTML=items.map(([v,t])=>`<button type="button" data-v="${esc(v)}">${esc(t)}</button>`).join('');
+  const show=v=>el.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v));
+  el.addEventListener('click',e=>{const b=e.target.closest('button');if(b){show(b.dataset.v);fn(b.dataset.v)}});
+  show(value);return show;
+}
+const row=cells=>'<tr>'+cells.map(([t,l])=>`<td${l?` data-l="${l}"`:''}>${md(t)}</td>`).join('')+'</tr>';
+
+/* ---------- map ---------- */
+const NODES={client:['You','CLI or HTTP client'],provider:['Model provider','on the internet'],gateway:['Gateway','keys, checks, log'],agent:['Agent','prompt, history'],redis:['Redis','state and jobs'],executor:['Executor','starts sandboxes'],dproxy:['Docker proxy','the Docker socket'],sandbox:['Sandbox','one script']};
+const WIDE={client:[0,0],provider:[0,1],gateway:[1,0],agent:[1,1],redis:[2,0],executor:[2,1],dproxy:[3,1],sandbox:[4,1]};
+const NARROW={client:[0,0],provider:[1,0],gateway:[0,1],redis:[1,1],agent:[0,2],executor:[1,2],dproxy:[1,3],sandbox:[0,3]};
+const SHAPE={
+  local:{edges:['client-agent','gateway-provider','gateway-agent','agent-executor','executor-sandbox'],wide:{client:[0,1],provider:[0,0],sandbox:[3,1]},narrow:{provider:[0,0],client:[1,1],sandbox:[1,3]}},
+  compose:{edges:['client-gateway','gateway-provider','gateway-agent','agent-executor','executor-dproxy','dproxy-sandbox']},
+  cluster:{edges:['client-gateway','gateway-provider','gateway-agent','gateway-redis','redis-executor','executor-dproxy','dproxy-sandbox']}};
+function drawMap(el,profile,on,edge,pick){
+  const W=el.clientWidth;if(!W)return;
+  const wide=W>=820,shape=SHAPE[profile],pos={...(wide?WIDE:NARROW),...(wide?shape.wide:shape.narrow)};
+  const ids=[...new Set(shape.edges.flatMap(e=>e.split('-')))];
+  const cols=wide?5:2,rowsN=wide?2:4,bw=wide?Math.min(170,W/5-46):Math.min(168,W/2-22),bh=64,rh=wide?140:112;
+  const cw=W/cols,H=rowsN*rh+(wide?6:20);
+  const c=id=>{const [x,y]=pos[id];return[cw*x+cw/2,rh*y+rh/2]};
+  const clip=(a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.min(dx?bw/2/Math.abs(dx):9,dy?bh/2/Math.abs(dy):9);return[a[0]+dx*t,a[1]+dy*t]};
+  const uid=el.id;
+  const line=e=>{let [a,b]=e.split('-');const hot=edge&&(edge===e||edge===b+'-'+a);if(hot)[a,b]=edge.split('-');
+    const p=clip(c(a),c(b)),q=clip(c(b),c(a));
+    if(!hot)return`<path class="edge" d="M${p}L${q}"/>`;
+    const L=Math.hypot(q[0]-p[0],q[1]-p[1]),u=[(q[0]-p[0])/L,(q[1]-p[1])/L],k=[q[0]-u[0]*13,q[1]-u[1]*13];
+    return`<path class="edge on" d="M${p}L${k}"/><path fill="var(--hot)" d="M${q}L${k[0]-u[1]*9},${k[1]+u[0]*9}L${k[0]+u[1]*9},${k[1]-u[0]*9}Z"/>`};
+  const zx=wide?cw+6:4,zy=wide?rh+4:rh*2+4;
+  const zone=profile==='local'?'':`<rect class="zone" x="${zx}" y="${zy}" width="${W-zx-4}" height="${H-zy-4}"/><text class="zt" x="${W-14}" y="${H-12}" text-anchor="end">No internet route, no provider keys</text>`;
+  const act=pick?'role="button" tabindex="0"':'';
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" height="${H}" role="${pick?'group':'img'}" aria-label="SAF parts in the ${profile} profile: ${shape.edges.map(e=>e.split('-').map(n=>NODES[n][0]).join(' to ')).join(', ')}">${zone}${shape.edges.filter(e=>!(edge&&(edge===e||edge===e.split('-').reverse().join('-')))).map(line).join('')}${shape.edges.filter(e=>edge&&(edge===e||edge===e.split('-').reverse().join('-'))).map(line).join('')}${ids.map(id=>{const [x,y]=c(id);return`<g class="node${on.includes(id)?' on':''}" data-id="${id}" ${act} ${pick?`aria-label="${NODES[id][0]}"`:''}><rect x="${x-bw/2}" y="${y-bh/2}" width="${bw}" height="${bh}"/><text x="${x}" y="${y-4}" text-anchor="middle">${NODES[id][0]}</text><text class="sub" x="${x}" y="${y+16}" text-anchor="middle">${NODES[id][1]}</text></g>`}).join('')}</svg>`;
+  el.querySelectorAll('.node').forEach(n=>{if(!pick)n.style.cursor='default';else{n.onclick=()=>pick(n.dataset.id);n.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pick(n.dataset.id,true)}}}});
+}
+
+/* ---------- walk-through ---------- */
+const model=(p,first)=>[
+  ['agent-gateway',first?'The agent asks the model what to do':'The agent asks the model to continue','Its model client points at the gateway and sends a placeholder key.'+(p==='cluster'?' It also sends the node token, which proves it is a cluster agent.':'')],
+  ['gateway-provider','The gateway adds the real key','It strips any key the agent sent, checks the path is an inference call, checks the budget if you set one, forwards the call and logs it.']];
+const run=p=>[
+  ...(p==='cluster'?[
+    ['agent-gateway','The model wants to run Python, so the agent sends the code back','Cluster agents have no route to Redis. The gateway checks the session, and any approval you require, against this exact code.'],
+    ['gateway-redis','The job goes on a queue','Any executor can take it. That executor renews its claim while the job runs; if it stops renewing, another takes over.'],
+    ['redis-executor','An executor takes the job','Its Redis user can reach only jobs and results, never sessions, history or approvals.']]
+   :[['agent-executor','The model wants to run Python, so the agent sends a job',p==='compose'?'The agent can’t start a container. It sends the code over a Unix socket that only these two containers mount.':'The agent sends the code over a Unix socket. The executor runs without your keys in its environment.']]),
+  ...(p==='local'?[]:[['executor-dproxy','The executor asks for a sandbox','The Docker proxy compares the request with the one sandbox shape SAF allows. It copies the job’s files itself, so links can’t pull in host files.']]),
+  [(p==='local'?'executor':'dproxy')+'-sandbox','The code runs in a fresh sandbox','No network, read-only root, no capabilities, an unprivileged user, and caps on time, memory and processes. '+(p==='local'?'gVisor is used when Docker has it.':'gVisor is required unless you allow runc.')],
+  [p==='cluster'?'executor-redis':'executor-agent','The output comes back and the sandbox is deleted','Output is cut at the size limit.'+(p==='cluster'?' The gateway picks the result up from Redis and answers the agent.':' The next run starts clean.')]];
+const ask=p=>p==='local'?[['client-agent','You send a prompt','`saf chat` runs in the agent process on your machine.']]:
+  [['client-gateway','You send a prompt','The gateway’s client API is the stack’s only front door. '+(p==='cluster'?'It always requires a client token.':'It checks your client token if you set one.')],
+   ...(p==='cluster'?[['redis-gateway','The gateway loads the session','Any gateway can serve any session, because history lives in Redis. One turn per session runs at a time.']]:[]),
+   ['gateway-agent','The gateway hands the turn to '+(p==='cluster'?'any agent':'the agent'),p==='cluster'?'It sends the history along, so agents keep no state.':'This goes over a Unix socket. The agent has no network at all.']];
+const answer=p=>p==='local'?[['agent-client','You get the answer','The run is in the audit log under `./var/audit`.']]:
+  [['agent-gateway','The agent finishes the turn',p==='cluster'?'The gateway saves the updated history in Redis.':'The agent keeps the history for the session.'],['gateway-client','You get the answer','Each service has written its own audit log, which the others can’t change.']];
+const SCENES={
+  python:['Run Python',p=>[...ask(p),...model(p,1),...run(p),...model(p),...answer(p)]],
+  github:['Comment on GitHub',p=>[...ask(p),...model(p,1),
+    ...(p==='local'?[['agent-client','The turn pauses for your yes','The model wants `github_comment`. The terminal shows the full comment and asks y/N. This prompt protects you from the model, not from a compromised agent process.'],
+      ['client-agent','You approve','The agent process goes on with the call.'],
+      ['agent-gateway','The agent calls the tool in the gateway','The gateway checks the repository, adds the GitHub token, posts the comment and logs it. The agent never sees the token.']]
+     :[['agent-gateway','The turn pauses','The model wants `github_comment`, which needs approval by default. '+(p==='cluster'?'The gateways keep the waiting call in Redis.':'The gateway records the waiting call and a hash of its arguments.')],
+      ['gateway-client','You see the exact call','The reply has `status: needs_approval` with the tool and its full arguments.'],
+      ['client-gateway','You approve','The gateway records your decision before the agent hears about it, so the agent can’t approve itself.'],
+      ['gateway-agent','The agent resumes','It may now ask for that one call.'],
+      ['agent-gateway','The gateway runs the tool once','Session, call id and arguments must match what you saw. It checks the repository, adds the GitHub token and posts. The agent never sees the token.']]),
+    ...model(p),...answer(p)]]};
+const w={p:'compose',s:'python',i:0};
+function walk(){
+  const st=SCENES[w.s][1](w.p);w.i=Math.max(0,Math.min(w.i,st.length-1));
+  const [e,t,d]=st[w.i];
+  drawMap($('wmap'),w.p,e.split('-'),e);
+  $('wn').textContent=`Step ${w.i+1} of ${st.length}: ${e.split('-').map(n=>NODES[n][0]).join(' to ')}`;
+  $('wt').textContent=t;$('wd').innerHTML=md(d);
+  $('wprev').disabled=!w.i;$('wnext').textContent=w.i===st.length-1?'Start again':'Next step';
+}
+seg('wprofile',PROFILES,w.p,v=>{w.p=v;w.i=0;walk()});
+seg('wscene',Object.entries(SCENES).map(([k,v])=>[k,v[0]]),w.s,v=>{w.s=v;w.i=0;walk()});
+$('wprev').onclick=()=>{w.i--;walk()};
+$('wnext').onclick=()=>{w.i=w.i===SCENES[w.s][1](w.p).length-1?0:w.i+1;walk()};
+
+/* ---------- blocks ---------- */
+$('blocks').innerHTML=[
+ ['1. Agent behind an API','A chat loop without rebuilding agent plumbing','Pydantic AI in place of Strands, behind the gateway’s client API'],
+ ['2. Separate the credentials','The agent held every key','The gateway holds them; the agent gets a placeholder'],
+ ['3. Talk without a network','A network path is a way out','Unix sockets, each mounted only by the two ends that use it'],
+ ['4. Run generated code','Model-written code hits your kernel','gVisor sandboxes, plus dropped capabilities, seccomp, read-only root and limits'],
+ ['5. One part spawns sandboxes','The Docker socket is root on the host','The executor, and in front of Docker a proxy that allows one container shape'],
+ ['6. Token proxy','Internal parts need the model, not the key','The gateway, now also with budgets, an egress allowlist and an audit log. The executor makes no model calls'],
+ ['7. Reuse scripts (planned in the post)','The same question generates the same script again','`tools.registry`, on Postgres with pgvector; a person approves each save'],
+ ['8. Knowledge graph (planned in the post)','Vector search misses how servers relate','`tools.graph`, on Neo4j; read-only for the agent']
+].map(r=>row([[r[0]],[r[1],'Problem'],[r[2],'In SAF']])).join('');
+
+/* ---------- parts ---------- */
+const PARTS={
+ client:{t:'You',d:'The person or program that sends prompts and answers approval requests.',h:['Your prompts','The client token, when one is set'],n:['Provider keys, once the stack runs'],r:{local:'`saf chat` and `saf run` talk to the agent process directly.',compose:'The gateway’s client API on `127.0.0.1:8080`.',cluster:'Any gateway. With `saf up` they are on 8080, 8081 and so on.'},c:'gateway.port, gateway.bind, gateway.client_token',s:'src/saf/cli.py, src/saf/remote.py'},
+ provider:{t:'Model provider',d:'The model you chose, on your own account. It is outside SAF, and sees whatever the agent puts in the conversation, including tool results.',h:['The conversation you send it'],n:['A direct link to the agent'],r:{local:'Only the gateway’s model proxy sends it your key.',compose:'Only the gateway connects to it.',cluster:'Only the gateways connect to it.'},c:'agent.model, gateway.upstreams',s:'src/saf/providers.py'},
+ gateway:{t:'Gateway',d:'The checkpoint. It adds keys to model calls, runs the tools that need credentials, records approvals, counts budgets, filters egress and writes the audit log.',h:['Provider keys, GitHub and MCP tokens, database passwords','The internet route','Approvals, budgets and the audit log'],n:['Docker access','Model-written code to run'],r:{local:'A process that runs as your user.',compose:'The only container with a network. Keys are mounted as Docker secrets.',cluster:'Several nodes. They share state through Redis, changed with atomic scripts.'},c:'gateway, credentials, approvals, tools.github, mcp',s:'src/saf/gateway/'},
+ agent:{t:'Agent',d:'The Pydantic AI loop, built from the `agent:` block. It decides what to do, then asks other parts to do it.',h:['Instructions, the prompt and history','Tool names, descriptions and results'],n:['Keys','The Docker socket','An internet route in compose and cluster'],r:{local:'The gateway and executor, over Unix sockets. It also has your machine’s network.',compose:'`network_mode: none`. It reaches the gateway and executor over Unix sockets.',cluster:'The gateways only, with a node token. It keeps no state between turns.'},c:'agent',s:'src/saf/agent/, src/saf/cluster/agent.py'},
+ redis:{t:'Redis',d:'Shared state for the cluster profile, so any gateway can serve any session and any executor can take any job.',h:['Sessions, history, pending approvals and budgets','The job queue and results'],n:['Provider keys','A connection from the agents'],r:{local:'Not used.',compose:'Not used.',cluster:'The gateways’ user is limited to `saf:*` keys. The executors’ user can touch only jobs and results. The default user is off.'},c:'bus, cluster',s:'src/saf/cluster/bus.py, src/saf/cluster/store.py'},
+ executor:{t:'Executor',d:'Takes one job at a time from a request to a result: stages the script and scrubbed inputs, asks for a sandbox, collects the output and cleans up.',h:['The code and inputs of the current job','The right to ask for a sandbox'],n:['Provider keys','Model access','The raw Docker socket in compose and cluster'],r:{local:'Uses the Docker CLI with your own Docker access, or bubblewrap.',compose:'`network_mode: none`. It reaches only the Docker proxy.',cluster:'Redis for jobs, and the Docker proxy. On Kubernetes, the API server instead.'},c:'sandbox, cluster.executors',s:'src/saf/executor/, src/saf/sandbox/'},
+ dproxy:{t:'Docker proxy',d:'The only container that sees the Docker socket. It forwards the few API calls a sandbox run needs, in exactly the shape SAF allows, and refuses and logs the rest.',h:['The Docker socket','A staging folder no other part can write'],n:['A network','Keys','Linux capabilities, though it runs as root to open the socket'],r:{local:'Not used, so the executor calls Docker directly.',compose:'Docker. Only the executor can reach the proxy.',cluster:'One proxy for all executors on the host. On Kubernetes an admission policy does this job.'},c:'sandbox',s:'src/saf/dockerproxy/'},
+ sandbox:{t:'Sandbox',d:'A throwaway container for one script. It starts for a `run_python` call and is deleted when the call ends, so nothing carries over to the next run.',h:['One script','Read-only copies of the folders you mounted'],n:['A network','Your environment or keys','A writable root, capabilities or privileges'],r:{local:'gVisor when Docker has it, else hardened runc. Bubblewrap is an option on Linux.',compose:'gVisor, unless `sandbox.allow_runc` is true.',cluster:'The same on one host. On Kubernetes, a gVisor pod in its own namespace with no traffic allowed.'},c:'sandbox',s:'src/saf/sandbox/spec.py'},
+ mcp:{t:'MCP servers and GitHub',d:'Tools that need a credential run in the gateway. The agent sees the name, the description and the result, never the token. MCP tools appear as `<server>_<tool>`.',h:['Whatever the outside service holds'],n:['A direct connection from the agent'],r:{local:'HTTP servers, and servers started by a command.',compose:'HTTP servers only.',cluster:'HTTP servers only.'},c:'tools.github, mcp, credentials',s:'src/saf/gateway/github.py, src/saf/gateway/tools.py'},
+ registry:{t:'Script registry',d:'Scripts that worked, found again by what they were for. The model searches before it writes new code. Found scripts are data and still run only in the sandbox.',h:['Saved scripts, their intent, session and hash'],n:['A connection from the agent or sandbox'],r:{local:'Your own Postgres with pgvector.',compose:'`saf up` runs Postgres on an internal network only the gateway joins.',cluster:'The same with `saf up`. On Kubernetes, your own database.'},c:'tools.registry',s:'src/saf/gateway/registry.py'},
+ graph:{t:'Knowledge graph',d:'Your servers, databases and what depends on what. You load it with `saf graph load`; the agent looks up the area around a name.',h:['The inventory you loaded'],n:['A way for the agent to write'],r:{local:'Your own Neo4j.',compose:'`saf up` runs Neo4j on an internal network only the gateway joins.',cluster:'The same with `saf up`. On Kubernetes, your own database.'},c:'tools.graph',s:'src/saf/gateway/graph.py, src/saf/gateway/graph_worker.py'}
+};
+const pt={p:'compose',id:'gateway'};
+const OPT=[['mcp','MCP and GitHub'],['registry','Script registry'],['graph','Knowledge graph']];
+let showOpt;
+function parts(refocus){
+  const x=PARTS[pt.id],li=a=>'<ul>'+a.map(s=>`<li>${md(s)}</li>`).join('')+'</ul>';
+  drawMap($('pmap'),pt.p,[OPT.some(o=>o[0]===pt.id)?'gateway':pt.id],null,(id,key)=>{pt.id=id;showOpt('');parts(key)});
+  if(refocus)$('pmap').querySelector(`[data-id="${pt.id}"]`)?.focus();
+  $('part').innerHTML=`<h3>${x.t}</h3><p>${md(x.d)}</p><div class="three"><div><h4>Holds</h4>${li(x.h)}</div><div><h4>Never holds</h4>${li(x.n)}</div><div><h4>In the ${pt.p} profile</h4><p>${md(x.r[pt.p])}</p></div></div><p class="muted" style="margin:16px 0 0">Configured by <code>${esc(x.c)}</code>. Code in <code>${esc(x.s)}</code>.</p>`;
+}
+seg('pprofile',PROFILES,pt.p,v=>{pt.p=v;if(!OPT.some(o=>o[0]===pt.id)&&!SHAPE[v].edges.join('-').split('-').includes(pt.id))pt.id='gateway';parts()});
+showOpt=seg('popt',OPT,'',v=>{pt.id=v;parts()});
+
+/* ---------- attacks: [attacker, attempt, local, compose, cluster, why] ---------- */
+const V={s:'Stopped',l:'Limited',o:'Open'};
+const ATT=[
+ ['sandbox','Send your data to a server on the internet','s','s','s','The sandbox has no network device beyond its own loopback, in every profile. There is no setting that turns one on.'],
+ ['sandbox','Read your API keys','s','s','s','They aren’t there. The sandbox gets three fixed environment variables and the folders you listed, copied without `.env`, key files, cloud credentials or symlinks. With `scrub: false` a folder is mounted as it is, so check it yourself.'],
+ ['sandbox','Change or delete your files','s','s','s','Mounts are always read-only. The only writable place is a small temporary `/tmp`.'],
+ ['sandbox','Use up the machine with a fork bomb or a huge allocation','l','s','s','Memory, CPU, process, output and time limits end the run. In local, the bubblewrap backend has no process-count limit; the Docker backend does. On Kubernetes, the per-pod process limit comes from the kubelet.'],
+ ['sandbox','Escape through a kernel bug','l','l','l','With gVisor, the code meets gVisor’s own kernel first, so it needs a bug there too. With plain runc or bubblewrap it shares your kernel. Compose and cluster refuse runc unless you allow it.'],
+ ['sandbox','Leave something behind for the next run','s','s','s','Every run gets a new sandbox, deleted afterwards.'],
+ ['agent','Read your API keys','l','s','s','The agent’s environment never has them. In local the gateway runs as the same user, so a fully compromised agent process could read the gateway’s memory. In the stacks the keys are mounted in another container.'],
+ ['agent','Use your model key for files, fine-tuning or account APIs','l','s','s','The gateway adds the key only to inference paths and answers 403 to the rest. In local the direct route to the key, above, remains.'],
+ ['agent','Send data to a server of its choice','o','l','l','In local the agent process has your machine’s network. In the stacks it can reach only the hosts in `gateway.egress.allow`, which is empty by default. It can always put data into model calls and into the tools you gave it.'],
+ ['agent','Start a container or take over Docker','o','s','s','In the stacks the agent has no Docker access; it can only submit code, which runs in the sandbox. In local it runs as your user, with whatever Docker access you have.'],
+ ['agent','Approve its own GitHub comment','o','s','s','In the stacks the gateway holds each decision and runs the call once, with exactly the arguments you saw. In local the prompt runs in the agent process.'],
+ ['agent','Run Python you didn’t approve','o','o','s','Matters only if you list `run_python` in `approvals.ask`. In cluster the gateway checks it before queueing. In compose the check is inside the agent process, a known gap. The code still runs only in the sandbox.'],
+ ['agent','Run up your model bill','l','s','s','If you set `gateway.budgets`, the gateway counts the provider’s own usage numbers and refuses further calls. In the stacks it also refuses made-up session ids. Without budgets, nothing caps spending.'],
+ ['executor','Start a privileged container or mount the host','o','s','s','The Docker proxy forwards only SAF’s sandbox shape, and copies job files itself without following links. On Kubernetes an admission policy refuses other pods. In local the executor uses your Docker access directly.'],
+ ['executor','Read your API keys','l','s','s','They aren’t in its environment or its mounts. In local it runs as the same user as the gateway.'],
+ ['executor','Rewrite the audit log to hide its tracks','o','s','s','In the stacks each service can write only its own audit folder, so the gateway’s and Docker proxy’s records stay intact. It can still alter its own. In local the files belong to your user.'],
+ ['executor','Read other sessions’ history','l','s','s','In cluster its Redis user can touch only jobs and results. In compose it has no path to the agent’s memory.'],
+ ['content','Make the agent leak private data','l','l','l','This is the lethal trifecta: private data, text from strangers and a way out. No filter reliably stops it, so SAF warns when a config has all three. A call that needs approval doesn’t count as a way out, because you see it first.'],
+ ['content','Plant a script that a later session will run','l','s','s','`registry_save` needs your approval by default, and you see the intent and full code. If you approve bad code, it still runs only in the sandbox. In local the check is in the agent process.'],
+ ['content','Reach a repository you didn’t list','s','s','s','The gateway checks every GitHub call against `tools.github.repos`, including search qualifiers and paths with `..`. A token limited to the same repositories is a second barrier.'],
+ ['content','Change your knowledge graph','s','s','s','The normal tools use fixed read queries. The optional `graph_query` is filtered, checked against Neo4j’s own plan and run in a read transaction.']
+];
+function attacks(who){
+  $('attacks').innerHTML='<div class="ah"><span>They try to</span><span>local</span><span>compose</span><span>cluster</span><span></span></div>'+ATT.filter(a=>a[0]===who).map(a=>`<details><summary><b>${md(a[1])}</b>${['local','compose','cluster'].map((p,i)=>`<span data-p="${p}"><i class="v ${a[2+i]}" style="font-style:normal">${V[a[2+i]]}</i></span>`).join('')}</summary><p style="padding-bottom:18px">${md(a[5])}</p></details>`).join('');
+}
+seg('who',[['sandbox','Code in the sandbox'],['agent','The agent process'],['executor','The executor'],['content','Text the agent reads']],'agent',attacks);attacks('agent');
+
+/* ---------- decisions: [group, decision, choice, instead of, why, cost] ---------- */
+const DEC=[
+ ['Trust','Who holds the keys?','The gateway, and nothing else','Keys in the agent’s environment, or a hosted gateway service','A key the agent never has can’t be leaked by a prompt. One holder also gives one place for budgets, logs and revocation. Your key goes straight to your provider, with no third party between.','Every model call takes one more hop, and the gateway becomes the part to protect most.'],
+ ['Trust','Separate processes, or one with guardrails?','Four zones in separate processes or containers','Running sandbox tools inside the agent process','Guardrails in the same process fall with that process. `pydantic-ai-harness` capabilities still work, but they run on the agent side and get no keys.','More moving parts than a single script.'],
+ ['Trust','How do tools with credentials work?','They run in the gateway','Giving the agent a scoped token','The agent sees a tool, not a token. The gateway checks the repository and scope on every call.','A tool that needs a credential has to be built into the gateway or come from an MCP server.'],
+ ['Trust','What does an approval cover?','One call, with the exact arguments you saw, once','Approving a tool for the whole session','Session, call id and a SHA-256 of the arguments must match. A steered agent can’t swap the text after you say yes.','More prompts. If a resumed turn fails, it is rolled back and you ask again, even though an approved tool may already have run.'],
+ ['Trust','Which provider endpoints may use the key?','Inference paths only','Forwarding anything to the provider','The same key often opens files, fine-tuning and account settings, which an agent rarely needs.','A provider with unusual paths needs `allowed_paths`.'],
+ ['Trust','Should a dangerous mix of tools be refused?','Warn, and let you decide','Blocking the config','SAF can’t know which data is private or which server is trusted. MCP servers count as all three risks until you say otherwise.','A warning can be ignored.'],
+ ['Isolation','What if gVisor is missing?','Fall back in local; refuse in compose and cluster','Falling back everywhere, or requiring it everywhere','A first run on a laptop stays easy, and a deployment can’t quietly become weaker.','You must install gVisor, or write `allow_runc: true` and own that choice.'],
+ ['Isolation','How do sandboxes reach the internet?','They don’t','An allowlist for sandboxes too','No network is much easier to be sure of than a filtered one.','No `pip install` at run time. Put the libraries in your own `sandbox.image`.'],
+ ['Isolation','Keep a sandbox between runs?','No, a new one for every run','A long-lived workspace per session','Nothing left by one run can affect the next.','Start-up time on each call, and variables and files don’t carry over.'],
+ ['Isolation','Who touches the Docker socket?','A small proxy that allows one container shape','Mounting the socket in the executor','The raw socket is root on the host. The proxy checks image, command, user, limits and mounts, so a compromised executor gains little.','The proxy is now the most trusted SAF part, so it stays small and has its own tests.'],
+ ['Isolation','How do the parts talk?','Unix sockets in compose; private networks in cluster','A shared bridge network everywhere','With sockets, the agent and executor need no network at all, and each link is mounted by its two ends only.','gVisor doesn’t connect Unix sockets across containers by default, so SAF’s own services use runc. They run no model-written code.'],
+ ['Isolation','How strict is the egress allowlist?','By host name, without opening TLS','A proxy that decrypts traffic','No custom certificate to trust in the agent. Private and metadata addresses are refused, and the address checked is the one connected to.','Domain fronting can get around it. Allow only hosts you would trust with the agent’s data.'],
+ ['Config','Which agent library?','Pydantic AI','Strands, used in the original post','It works with many model providers and already has agent specs, approvals and MCP, so SAF can stay focused on the trust split.','SAF follows its releases and its spec format.'],
+ ['Config','A SAF agent format, or the library’s own?','`agent:` is a native Pydantic AI spec','Wrapping each option in SAF keys','Whatever the spec supports works without a SAF change. Everything outside `agent:` belongs to SAF.','Two sets of docs to read.'],
+ ['Config','What happens to a typo?','The config is refused','Ignoring unknown keys','A misspelt `approvals` would otherwise switch a protection off without a word. Literal secrets are refused for the same reason.','Less forgiving when you upgrade or experiment.'],
+ ['Cluster','Which message bus?','Redis for both jobs and state','RabbitMQ plus Redis, as in the post','One service to run and secure. Lua scripts make approvals and budgets atomic across gateways.','Redis is now shared by every node, so the cluster depends on it.'],
+ ['Cluster','What if an executor dies mid-job?','Another one runs the job again','Reporting a failure','A crash doesn’t fail the turn. Sandboxed code has no outside effects, so running it twice is usually harmless.','At-least-once delivery: a job may run twice.'],
+ ['Cluster','Where do cluster approvals live?','Behind a client token agents never get','Trusting the internal network','Agents share a network with the gateways. Without the token, one could approve its own calls.','Clients always need the token. SAF generates one if you don’t.'],
+ ['Cluster','What replaces the Docker proxy on Kubernetes?','A sandbox namespace with an admission policy','A privileged service that creates pods','The API server itself refuses any pod weaker than a SAF sandbox, whoever asks.','You need gVisor on the nodes and a CNI that enforces network policies. Folder mounts aren’t supported.'],
+ ['Data','Who may save scripts to the registry?','The agent proposes, a person approves','Saving every script that worked','A saved script is read by later sessions. Without review, one poisoned page could plant code for all of them.','Someone has to review each save.'],
+ ['Data','Can the agent write to the graph?','No, and raw Cypher is off by default','Letting it keep the graph up to date','Answers rest on the graph, so a wrong or planted edge would spread. You load it in one transaction from a file.','Keeping the inventory current is your job.']
+];
+function decisions(g){$('decisions').innerHTML=DEC.filter(d=>g==='All'||d[0]===g).map(d=>`<details><summary><b>${md(d[1])}</b><span>${md(d[2])}</span></summary><div class="body"><div><h4>Instead of</h4><p>${md(d[3])}</p></div><div><h4>Why</h4><p>${md(d[4])}</p></div><div><h4>What it costs</h4><p>${md(d[5])}</p></div></div></details>`).join('')}
+seg('dfilter',['All','Trust','Isolation','Config','Cluster','Data'].map(x=>[x,x]),'All',decisions);decisions('All');$('decisions').querySelector('details').open=true;
+
+/* ---------- builder ---------- */
+const PROV=[['anthropic','Anthropic','ANTHROPIC_API_KEY','claude-sonnet-5-5'],['openai','OpenAI','OPENAI_API_KEY','gpt-5'],['google','Google Gemini','GOOGLE_API_KEY','gemini-3-pro'],['zai','Z.ai (GLM)','ZAI_API_KEY','glm-4.6'],['xai','xAI (Grok)','XAI_API_KEY'],['moonshotai','Moonshot (Kimi)','MOONSHOTAI_API_KEY'],['groq','Groq','GROQ_API_KEY','','groq'],['mistral','Mistral','MISTRAL_API_KEY','','mistral'],['openrouter','OpenRouter','OPENROUTER_API_KEY'],['deepseek','DeepSeek','DEEPSEEK_API_KEY'],['together','Together','TOGETHER_API_KEY'],['fireworks','Fireworks','FIREWORKS_API_KEY'],['cerebras','Cerebras','CEREBRAS_API_KEY'],['ollama','Ollama (local)','','llama3.2']];
+const DEF={prov:'anthropic',model:'claude-sonnet-5-5',where:'local',code:'gvisor',mount:false,ghread:false,ghwrite:false,mcp:false,registry:false,graph:false,egress:false,writes:'ask',askpy:false,budget:false};
+const radio=(n,v,t,d)=>`<label class="opt"><input type="radio" name="${n}" id="f-${n}-${v}" value="${v}"><span>${t}<small>${md(d)}</small></span></label>`;
+const check=(n,t,d)=>`<label class="opt"><input type="checkbox" name="${n}" id="f-${n}"><span>${t}<small>${md(d)}</small></span></label>`;
+$('form').innerHTML=`
+<fieldset><legend>Which model?</legend><div class="two" style="gap:12px"><div><label class="lab" for="f-prov">Provider</label><select id="f-prov" name="prov">${PROV.map(p=>`<option value="${p[0]}">${p[1]}</option>`).join('')}</select></div><div><label class="lab" for="f-model">Model name</label><input type="text" id="f-model" name="model" placeholder="the provider’s model name" spellcheck="false"></div></div></fieldset>
+<fieldset><legend>Where will it run?</legend>
+${radio('where','local','On my machine, for myself','`local`. Contains model-written code, but not a compromised agent process.')}
+${radio('where','compose','As a service on one host','`compose`. Each part in its own hardened container.')}
+${radio('where','cluster','Several nodes on one host','`cluster` with `saf up`. Survives a node crash.')}
+${radio('where','k8s','On Kubernetes','`cluster` with `saf k8s`. Survives a host failure if your cluster does.')}</fieldset>
+<fieldset><legend>Should it run code?</legend>
+${radio('code','none','No','No sandbox, no executor, no Docker needed.')}
+${radio('code','gvisor','Yes, with gVisor','The strongest option here. Needs gVisor installed.')}
+${radio('code','runc','Yes, Docker without gVisor','Shares your kernel. Common on Docker Desktop.')}
+${radio('code','bwrap','Yes, bubblewrap without Docker','Linux and `local` only. For development.')}
+${check('mount','Let the code read a folder','Mounts `./data` read-only at `/data`, without credential files. Counts as private data.')}</fieldset>
+<fieldset><legend>What else may it use?</legend>
+${check('ghread','Read GitHub issues, pull requests and files','Private data, and text from strangers.')}
+${check('ghwrite','Write GitHub comments and issues','A way to send data out, unless you approve each one.')}
+${check('mcp','An MCP server','Counts as all three risks until you set `trust`.')}
+${check('egress','Fetch from chosen websites','For web tools you add in `agent.capabilities`. Enforced only in compose and cluster.')}
+${check('registry','Script registry','Finds scripts that worked before. Needs an embedding model.')}
+${check('graph','Knowledge graph','Facts about your servers. Counts as private data.')}</fieldset>
+<fieldset><legend>When should it ask you?</legend>
+${radio('writes','ask','Before anything that writes or sends','The safe choice, and the default for GitHub and the registry.')}
+${radio('writes','never','Never','Runs unattended. Watch the trifecta check.')}
+${check('askpy','Also before every Python run','You see the code first. Enforced outside the agent only in cluster.')}
+${check('budget','Cap the spending','Limits model calls and tokens per session.')}</fieldset>
+<button type="reset">Reset</button>`;
+const form=$('form');
+function build(s){
+  const y=[],env=[],notes=[],stack=s.where!=='local',k8s=s.where==='k8s',own=!stack||k8s;
+  const p=PROV.find(x=>x[0]===s.prov),name=(s.model||'').trim(),code=s.code!=='none'?(s.code==='bwrap'&&stack?'gvisor':s.code):null;
+  const safe=/^[A-Za-z0-9][\w.\/:@-]*$/.test(name)&&!name.endsWith(':')?name:'';
+  const mount=s.mount&&code&&!k8s,gh=s.ghread||s.ghwrite,egress=s.egress&&stack;
+  if(!safe)notes.push('Enter the model name as your provider writes it, in place of `MODEL_NAME`.');
+  if(p[2])env.push(p[2]);
+  if(stack)y.push('profile: '+(k8s?'cluster':s.where),'');
+  y.push('agent:',`  model: ${s.prov}:${safe||'MODEL_NAME'}`,'  instructions: Say what the agent is for.');
+  const cred=[];
+  if(gh){cred.push('  github: {env: GITHUB_TOKEN}');env.push('GITHUB_TOKEN')}
+  if(s.mcp){cred.push('  notes: {env: NOTES_MCP_TOKEN}');env.push('NOTES_MCP_TOKEN')}
+  if(cred.length)y.push('','credentials:                 # read by the gateway only',...cred);
+  if(code){
+    const o=[];
+    if(code==='gvisor'&&!k8s)o.push('  runtime: runsc             # fail if gVisor is missing');
+    if(code==='runc'&&!k8s)o.push('  runtime: runc');
+    if(code==='runc'&&stack&&!k8s)o.push('  allow_runc: true           # weaker: shares the host kernel');
+    if(code==='bwrap')o.push('  backend: subprocess');
+    if(mount)o.push('  mounts:','    - {src: ./data, dst: /data}');
+    y.push('',...(o.length?['sandbox:',...o]:['sandbox: true']));
+  }
+  const tools=[];
+  if(gh)tools.push('  github:','    repos: [OWNER/REPO]',`    allow: [${[...(s.ghread?['issues.read','pulls.read','contents.read']:[]),...(s.ghwrite?['issues.write']:[])].join(', ')}]`);
+  if(s.registry){tools.push(...(own?['  registry:','    url: {env: SAF_REGISTRY_URL}']:['  registry: {}               # saf up runs Postgres']));if(own)env.push('SAF_REGISTRY_URL');if(!env.includes('OPENAI_API_KEY'))env.push('OPENAI_API_KEY')}
+  if(s.graph){tools.push(...(own?['  graph:','    url: bolt://localhost:7687','    auth: {env: SAF_GRAPH_AUTH}   # user/password']:['  graph: {}                  # saf up runs Neo4j']));if(own)env.push('SAF_GRAPH_AUTH')}
+  if(tools.length)y.push('','tools:',...tools);
+  if(s.mcp)y.push('','mcp:','  notes:','    url: https://notes.example.com/mcp','    credential: notes');
+  const ask=[];
+  if(s.writes==='ask'){if(s.ghwrite)ask.push('github_comment','github_create_issue');if(s.registry)ask.push('registry_save');if(s.mcp)ask.push('"notes_*"')}
+  if(s.askpy&&code)ask.push('run_python');
+  const extra=(s.mcp&&s.writes==='ask')||(s.askpy&&code),silent=s.writes==='never'&&(s.ghwrite||s.registry);
+  if(extra||silent)y.push('','approvals:',`  ask: [${ask.join(', ')}]`);
+  const gw=[];
+  if(stack){gw.push('  client_token: {env: SAF_CLIENT_TOKEN}');env.push('SAF_CLIENT_TOKEN')}
+  if(s.budget)gw.push('  budgets: {session_requests: 30, session_tokens: 200000}');
+  if(egress)gw.push('  egress:','    allow: [docs.python.org]');
+  if(gw.length)y.push('','gateway:',...gw);
+  if(k8s)y.push('','kubernetes:','  image: ghcr.io/YOU/saf-agent:0.1.0');
+  // The same rules as src/saf/config/trifecta.py.
+  const priv=[],untrusted=[],out=[],needs=t=>extra||silent?ask.includes(t):['github_comment','github_create_issue','registry_save'].includes(t);
+  if(mount)priv.push('mounted folder');
+  if(s.ghread){priv.push('GitHub');untrusted.push('GitHub issues')}
+  if(s.ghwrite&&!needs('github_comment'))out.push('GitHub comments');
+  if(s.graph)priv.push('graph');
+  if(s.registry&&!needs('registry_save'))untrusted.push('unreviewed scripts');
+  if(s.mcp){priv.push('MCP');untrusted.push('MCP');if(!needs('"notes_*"'))out.push('MCP')}
+  if(egress){untrusted.push('websites');out.push('websites')}
+  // Notes
+  if(code==='gvisor')notes.push(k8s?'Install gVisor on the nodes, or use a platform that has it and set `kubernetes.create_runtime_class: false`.':'Install [gVisor] and register it with Docker. `saf doctor` checks for it.');
+  if(code==='runc')notes.push(k8s?'On Kubernetes, sandboxes always use the gVisor RuntimeClass, so “without gVisor” has no effect.':'Without gVisor, a kernel bug could let code out of the sandbox. Avoid it for untrusted input.');
+  if(s.code==='bwrap'&&stack)notes.push('Bubblewrap works only in `local`. This file uses Docker with gVisor.');
+  if(code==='bwrap')notes.push('Needs bubblewrap 0.9 or newer. It has no process-count limit.');
+  if(s.mount&&k8s)notes.push('Folder mounts aren’t supported on Kubernetes, so the folder was left out.');
+  if(s.mount&&!code)notes.push('A folder needs code execution, so it was left out.');
+  if(mount)notes.push('Create the `data` folder next to the config. A missing folder stops start-up.');
+  if(s.askpy&&!code)notes.push('There is no Python run to ask about while code is off.');
+  if(s.askpy&&code&&s.where==='compose')notes.push('In `compose`, approval for `run_python` is checked in the agent process. Use `cluster` if it must hold against a compromised agent.');
+  if(s.egress&&!stack)notes.push('The website allowlist is not enforced in `local`, where the agent uses your own network. It was left out.');
+  if(egress)notes.push('The allowlist only opens a route. Add a web tool in `agent.capabilities` to use it.');
+  if(s.prov==='ollama'&&stack)notes.push('Inside a container, `localhost` is not your machine. Set `gateway.upstreams.ollama.url` to an address the gateway can reach.');
+  if(gh)notes.push('Replace `OWNER/REPO`, and use a fine-grained token limited to that repository.');
+  if(s.mcp)notes.push('Replace the MCP address. Set `mcp.notes.trust` to what the server can really do.');
+  if(s.registry)notes.push('The registry uses OpenAI embeddings by default, so it needs `OPENAI_API_KEY`. Change `tools.registry.embedding` to use another provider.');
+  if(s.graph)notes.push('Load your inventory before you ask about it.'+(own?' Change the Neo4j address to yours.':''));
+  if(k8s)notes.push('Replace `ghcr.io/YOU` with your registry, then build and push the image.');
+  if(!s.budget&&stack)notes.push('No budget is set, so nothing caps model spending.');
+  // Commands
+  const c=[],extras=[];if(!stack){if(p[4])extras.push(p[4]);if(s.registry)extras.push('registry');if(s.graph)extras.push('graph')}
+  if(p[4]&&stack)notes.push(`The stack’s image doesn’t include the \`${p[4]}\` extra. Add it to the image, or reach ${p[1]} through an OpenAI-compatible entry in \`gateway.upstreams\`.`);
+  if(extras.length)c.push('uv sync '+extras.map(e=>'--extra '+e).join(' '));
+  env.forEach(e=>c.push(e==='SAF_CLIENT_TOKEN'?'export SAF_CLIENT_TOKEN=$(openssl rand -hex 16)':`export ${e}=...`));
+  if(c.length)c.push('');
+  c.push('uv run saf validate config.yaml');
+  if(k8s)c.push('docker build -t ghcr.io/YOU/saf-agent:0.1.0 .','docker push ghcr.io/YOU/saf-agent:0.1.0','uv run saf k8s config.yaml','kubectl apply -f .saf/k8s/saf.yaml','kubectl apply -f .saf/k8s/secrets.yaml','kubectl -n saf port-forward svc/saf-gateway 8080');
+  else{if(code&&code!=='bwrap')c.push('uv run saf doctor config.yaml');if(stack)c.push('uv run saf up config.yaml')}
+  if(s.graph&&!k8s)c.push('uv run saf graph load inventory.yaml config.yaml');
+  if(!k8s)c.push('uv run saf chat config.yaml');
+  if(stack&&!k8s)c.push('uv run saf down config.yaml     # when you are done');
+  return{yaml:y.join('\n')+'\n',cmds:c.join('\n'),notes,tri:[priv,untrusted,out]};
+}
+window.SAF={build,DEF,PROV}; // for checking the output against `saf validate`
+const read=()=>{const s={...DEF};for(const e of form.elements)if(e.name)if(e.type==='checkbox')s[e.name]=e.checked;else if(e.type!=='radio'||e.checked)s[e.name]=e.value;return s};
+const write=s=>{for(const e of form.elements)if(e.name&&e.name in s)if(e.type==='checkbox')e.checked=!!s[e.name];else if(e.type==='radio')e.checked=e.value===s[e.name];else e.value=s[e.name]};
+function render(){
+  const s=read(),r=build(s);
+  $('yaml').textContent=r.yaml;$('cmds').textContent=r.cmds;
+  $('notes').innerHTML=r.notes.map(n=>`<li>${md(n).replace('[gVisor]','<a href="https://gvisor.dev/docs/user_guide/install/">gVisor</a>')}</li>`).join('');
+  const all=r.tri.every(t=>t.length);
+  $('tri').className='tri'+(all?' all':'');
+  $('tri').innerHTML=['Private data','Text from strangers','A way out'].map((t,i)=>`<div class="${r.tri[i].length?'on':''}"><b>${t}</b>${esc(r.tri[i].join(', ')||'none')}</div>`).join('');
+  $('trimsg').textContent=all?'All three at once. Injected text could make this agent leak your data, and saf validate will warn. Ask before sending, or remove one.':'Not all three, so saf validate gives no trifecta warning.';
+  const off=(id,x)=>{$(id).closest('.opt').classList.toggle('off',x)};
+  off('f-code-bwrap',s.where!=='local');off('f-code-runc',s.where==='k8s');off('f-mount',s.code==='none'||s.where==='k8s');off('f-egress',s.where==='local');off('f-askpy',s.code==='none');
+  try{localStorage.setItem('saf-docs-setup',JSON.stringify(s))}catch{}
+}
+let saved={};try{saved=JSON.parse(localStorage.getItem('saf-docs-setup'))||{}}catch{}
+write({...DEF,...saved});
+if(!form.elements.where.value||!form.elements.prov.value)write(DEF);
+form.addEventListener('input',e=>{if(e.target.name==='prov')$('f-model').value=PROV.find(p=>p[0]===e.target.value)[3]||'';render()});
+form.addEventListener('submit',e=>e.preventDefault());
+form.addEventListener('reset',e=>{e.preventDefault();write(DEF);render()});
+render();
+document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{
+  try{await navigator.clipboard.writeText($(b.dataset.copy).textContent);b.textContent='Copied'}
+  catch{const r=document.createRange();r.selectNodeContents($(b.dataset.copy));const g=getSelection();g.removeAllRanges();g.addRange(r);b.textContent='Selected'}
+  setTimeout(()=>b.textContent='Copy',1600)});
+
+$('profiles').innerHTML=[
+ ['local','You are trying SAF or working alone on your own machine','Python; Docker or bubblewrap for code','Not a boundary against a compromised agent process'],
+ ['compose','One host serves the agent, or it reads content from strangers','Docker with Compose v2, and gVisor for code','One of each part, on one host'],
+ ['cluster, saf up','You want load spread and node crashes survived, without Kubernetes','The same as compose','Still one Docker host'],
+ ['cluster, saf k8s','You already run Kubernetes','gVisor on nodes, a CNI that enforces policies, a registry for the image','No folder mounts; bring your own databases']
+].map(r=>row([[r[0]],[r[1],'Choose it when'],[r[2],'Needs'],[r[3],'Main limit']])).join('');
+
+/* ---------- reference ---------- */
+$('cli').innerHTML=[
+ ['`saf init [--sandbox] [--model M]`','Writes a minimal `config.yaml`.'],['`saf validate`','Checks the file and prints warnings, without starting anything.'],['`saf doctor`','Checks this machine for Docker, gVisor and your key.'],
+ ['`saf chat` / `saf run "PROMPT" -c FILE`','Talks to the agent, or sends one prompt. Uses the running stack in compose and cluster.'],['`saf up` / `saf down`','Builds and starts the stack, or stops it and deletes the copied secrets. Database data stays.'],['`saf status` / `saf logs [-f]`','Shows the services and their health, or their logs.'],
+ ['`saf k8s`','Writes Kubernetes manifests to `.saf/k8s/`. `--no-keys` leaves your model keys out.'],['`saf registry list | show ID | remove ID | reindex`','Reviews saved scripts. Reindex after changing the embedding model.'],['`saf graph load FILE [CONFIG] [--replace]`','Loads your inventory in one transaction.']
+].map(r=>row([[r[0]],[r[1]]])).join('');
+$('provs').innerHTML=PROV.map(p=>row([['`'+p[0]+':` '+p[1]],[p[2]?'`'+p[2]+'`'+(p[4]?', with the `'+p[4]+'` extra':''):'none','Key']])).join('');
+$('flags').innerHTML=[['`network none`','Any connection out or in'],['Read-only root, small `/tmp`','Changing the image; filling the disk'],['`cap-drop ALL`','Privileged kernel operations'],['`no-new-privileges`','Gaining rights through setuid programs'],['Seccomp profile','Docker’s blocked calls, plus tracing, new namespaces, `bpf`, `io_uring` and keyrings'],['User `65534`','Acting as root in the container'],['Memory, CPU, process limits','Starving the machine'],['30s timeout, 1 MiB output','Endless runs and log flooding'],['Private IPC','Shared memory with other containers'],['gVisor runtime','Direct contact with the host kernel']].map(r=>row([[r[0]],[r[1],'Prevents']])).join('');
+const KEYS=JSON.parse($('config-keys').textContent);
+$('qb').innerHTML='<option value="">All blocks</option>'+[...new Set(KEYS.map(k=>k[0].split('.')[0]))].map(b=>`<option>${b}</option>`).join('');
+function keys(){
+  const words=$('q').value.toLowerCase().split(/\s+/).filter(Boolean),b=$('qb').value;
+  const hit=KEYS.filter(k=>(!b||k[0].split('.')[0]===b)&&words.every(x=>k.join(' ').toLowerCase().includes(x)));
+  $('qn').textContent=hit.length?`${hit.length} of ${KEYS.length} keys`:'No key matches. Try a shorter word or all blocks.';
+  $('keys').innerHTML=hit.map(k=>`<tr><td><code>${esc(k[0])}</code></td><td data-l="Default">${esc(k[1])}</td><td>${esc(k[2])}</td></tr>`).join('');
+}
+$('q').oninput=$('qb').onchange=keys;keys();
+
+/* ---------- layout ---------- */
+const mapSize=new ResizeObserver(()=>{walk();parts()});mapSize.observe($('wmap'));
+walk();parts();
+const links=[...document.querySelectorAll('#nav a')];
+const spy=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)links.forEach(a=>a.classList.toggle('on',a.hash==='#'+e.target.id))}),{rootMargin:'-20% 0px -75% 0px'});
+document.querySelectorAll('section').forEach(s=>spy.observe(s));
+}
+</script>
+</body>
+</html>

@@ -123,7 +123,7 @@ A server that cannot be reached at start is skipped and logged as `mcp.error`; t
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ask` | `[github_comment, github_create_issue]` | Tool names or `fnmatch` patterns (`run_python`, `notes_*`) that need a person's yes before they run. Setting it replaces the default. |
+| `ask` | `[github_comment, github_create_issue, registry_save]` | Tool names or `fnmatch` patterns (`run_python`, `notes_*`) that need a person's yes before they run. Setting it replaces the default. |
 | `timeout` | `1h` | Pending approvals expire after this long. |
 
 In the `compose` profile, approvals for gateway tools (GitHub and MCP) are enforced by the gateway. For `run_python`, and in the `local` profile, the agent process asks; see SECURITY.md.
