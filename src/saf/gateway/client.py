@@ -48,7 +48,7 @@ def browser_refusal(host: str, origin: str | None) -> str | None:
     on another site sends its own ``Origin``, so that must match the host.
     """
     name = _host_name(host)
-    if name != "localhost" and not name.endswith(".localhost"):
+    if name != "localhost":
         try:
             ipaddress.ip_address(name)
         except ValueError:

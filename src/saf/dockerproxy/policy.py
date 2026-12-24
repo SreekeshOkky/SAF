@@ -10,6 +10,7 @@ from the jobs folder (which the proxy copies before Docker sees them, see
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -25,6 +26,7 @@ from ..sandbox.spec import (
     log_max_bytes,
     sandbox_command,
     seccomp_profile,
+    tmpfs_mounts,
 )
 
 _SANDBOX_NAME = re.compile(re.escape(SANDBOX_NAME_PREFIX) + r"[a-z0-9]{1,32}")
@@ -204,16 +206,11 @@ class Policy:
             "SecurityOpt must be exactly no-new-privileges and the SAF seccomp profile",
         )
 
-        tmpfs = hc.get("Tmpfs") or {}
-        _expect(set(tmpfs) <= {"/tmp"}, "only /tmp may be a tmpfs")
-        if tmpfs:
-            opts = set(tmpfs["/tmp"].split(","))
-            _expect({"noexec", "nosuid", "nodev"} <= opts, "/tmp must be noexec,nosuid,nodev")
-            sizes = [o for o in opts if o.startswith("size=")]
-            _expect(
-                len(sizes) == 1 and docker_bytes(sizes[0][5:]) <= docker_bytes(lim.tmp),
-                "/tmp is larger than limits.tmp",
-            )
+        # Exactly these options: Docker lets a later one win, so ``noexec,exec`` is ``exec``.
+        _expect(
+            hc.get("Tmpfs") == tmpfs_mounts(c),
+            "the only tmpfs must be /tmp with SAF's options and size",
+        )
 
         memory = docker_bytes(lim.memory)
         _expect(0 < (hc.get("Memory") or 0) <= memory, "memory limit missing or too high")
@@ -249,8 +246,12 @@ class Policy:
             or str(src) in {str(PurePosixPath(m)) for m in self.mount_sources},
             f"bind source {src} is outside the allowed folders",
         )
+        # Only the script's folder and the configured mounts. A mount over a system folder
+        # is refused however it is spelled (``/etc/``, ``//etc``).
         _expect(
-            dst.startswith("/") and dst not in ("/", "/proc", "/sys", "/dev", "/tmp", "/etc"),
+            dst in {"/sandbox", *(m.dst for m in self.sandbox.mounts)}
+            and "/" + posixpath.normpath(dst).lstrip("/")
+            not in ("/", "/proc", "/sys", "/dev", "/tmp", "/etc"),
             f"bind destination {dst} is not allowed",
         )
 

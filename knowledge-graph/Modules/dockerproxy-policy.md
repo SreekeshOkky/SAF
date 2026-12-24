@@ -15,4 +15,6 @@ tested_by:
 
 Allows only the calls a sandbox run needs, and only containers that match the definition in [[sandbox-spec]] with limits no looser than the config's. Any key SAF does not use is refused, even with an empty value, for two reasons. Docker ignores the case of JSON keys and the last one wins, so `"user": ""` would undo the checked `User`. And an empty `MaskedPaths` or `ReadonlyPaths` removes Docker's own protection.
 
+The `/tmp` options must equal the spec's string, because Docker lets a later option win and `noexec,exec` means `exec`. Binds may land only on `/sandbox` and the configured mount paths, and never on a system folder however it is spelled.
+
 Containers can be used only if this proxy created them. That list is in memory, so after a restart the proxy no longer lets the executor touch older containers.

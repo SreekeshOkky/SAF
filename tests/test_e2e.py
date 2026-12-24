@@ -35,6 +35,39 @@ def test_saf_run_without_a_key_says_so_in_one_line(tmp_path, monkeypatch):
     assert not (tmp_path / "var").exists()  # nothing was started
 
 
+REGISTRY = "tools: {registry: {url: {env: SAF_T_URL}}}\ncredentials: {openai: {env: SAF_T_KEY}}\n"
+GRAPH = "tools: {graph: {url: 'bolt://localhost:1', auth: {env: SAF_T_AUTH}}}\n"
+TOKEN = "profile: compose\ngateway: {client_token: {env: SAF_T_TOKEN}}\n"
+NODE = "profile: cluster\ncluster: {node_token: {env: SAF_T_NODE}}\n"
+
+
+@pytest.mark.parametrize(
+    "extra, args, missing",
+    [
+        (REGISTRY, ["run", "hi", "-c"], "tools.registry.url (env:SAF_T_URL)"),
+        (REGISTRY, ["registry", "list"], "tools.registry.url (env:SAF_T_URL)"),
+        (REGISTRY, ["registry", "reindex"], "tools.registry.url (env:SAF_T_URL)"),
+        (GRAPH, ["chat"], "tools.graph.auth (env:SAF_T_AUTH)"),
+        (GRAPH, ["graph", "load", "inventory.yaml"], "tools.graph.auth (env:SAF_T_AUTH)"),
+        (TOKEN, ["run", "hi", "-c"], "gateway.client_token (env:SAF_T_TOKEN)"),
+        (TOKEN, ["chat"], "gateway.client_token (env:SAF_T_TOKEN)"),
+        (TOKEN, ["up"], "gateway.client_token (env:SAF_T_TOKEN)"),
+        (NODE, ["up"], "cluster.node_token (env:SAF_T_NODE)"),
+    ],
+)
+def test_other_missing_secrets_give_one_line(tmp_path, monkeypatch, extra, args, missing):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("SAF_T_KEY", "x")
+    (tmp_path / "inventory.yaml").write_text("nodes: []\nedges: []\n")
+    (tmp_path / "config.yaml").write_text("agent: {model: 'anthropic:claude-sonnet-5-5'}\n" + extra)
+    result = CliRunner().invoke(cli, [*args, "config.yaml"])
+    assert result.exit_code == 1
+    errors = [line for line in result.output.splitlines() if "warning" not in line]
+    assert errors == [f"error: credentials not available: {missing}"]
+    assert not (tmp_path / ".saf").exists()  # nothing was started
+
+
 def test_saf_run_end_to_end(tmp_path):
     port = free_port()
     fake = create_fake_anthropic()

@@ -81,6 +81,10 @@ def sandbox_command(config: SandboxConfig) -> list[str]:
     return ["timeout", "-k", "2", f"{config.limits.timeout:g}", "python", "-I", "/sandbox/main.py"]
 
 
+def tmpfs_mounts(config: SandboxConfig) -> dict[str, str]:
+    return {"/tmp": f"rw,noexec,nosuid,nodev,size={config.limits.tmp}"}
+
+
 def create_body(
     config: SandboxConfig, runtime: str, script_dir: Path, mounts: list[StagedMount]
 ) -> dict:
@@ -103,7 +107,7 @@ def create_body(
             "CapDrop": ["ALL"],
             "SecurityOpt": ["no-new-privileges:true", f"seccomp={seccomp_profile()}"],
             "ReadonlyRootfs": True,
-            "Tmpfs": {"/tmp": f"rw,noexec,nosuid,nodev,size={lim.tmp}"},
+            "Tmpfs": tmpfs_mounts(config),
             "Memory": memory,
             "MemorySwap": memory,
             "NanoCpus": int(lim.cpus * 1e9),

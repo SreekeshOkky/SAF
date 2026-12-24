@@ -132,7 +132,7 @@ def doctor(path: Path | None = typer.Argument(None)):
 
 
 def _require_credentials(config) -> None:
-    """Stop with a short message when the gateway would fail to start without a key."""
+    """Stop with a short message when the gateway would fail to start without a secret."""
     upstreams = config.upstreams()
     missing = []
     for name in sorted(config.key_providers):
@@ -143,9 +143,27 @@ def _require_credentials(config) -> None:
         if name in upstreams and not upstreams[name].requires_key:
             if name not in config.credentials:
                 continue
-        missing.append(f"{name} ({ref.describe()})")
+        missing.append((name, ref))
+    tools = config.tools
+    if tools.registry is not None:
+        missing += _unavailable("tools.registry.url", tools.registry.url)
+    if tools.graph is not None:
+        missing += _unavailable("tools.graph.auth", tools.graph.auth)
+    if config.is_stack:
+        missing += _unavailable("gateway.client_token", config.gateway.client_token)
+    if config.profile == "cluster":
+        missing += _unavailable("cluster.node_token", config.cluster.node_token)
+    _stop_if_missing(missing)
+
+
+def _unavailable(name: str, ref) -> list[tuple]:
+    return [(name, ref)] if ref is not None and not ref.is_available() else []
+
+
+def _stop_if_missing(missing: list[tuple]) -> None:
     if missing:
-        typer.secho(f"error: credentials not available: {', '.join(missing)}", fg="red", err=True)
+        names = ", ".join(f"{name} ({ref.describe()})" for name, ref in missing)
+        typer.secho(f"error: credentials not available: {names}", fg="red", err=True)
         raise typer.Exit(1)
 
 
@@ -172,7 +190,7 @@ def run(
     if _profile(config) in ("compose", "cluster"):
         from .remote import run_once
 
-        raise typer.Exit(run_once(_load(config), prompt))
+        raise typer.Exit(run_once(_load_client(config), prompt))
     _run_local(config, "--prompt", prompt)
 
 
@@ -182,8 +200,15 @@ def chat(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
     if _profile(path) in ("compose", "cluster"):
         from .remote import chat as remote_chat
 
-        raise typer.Exit(remote_chat(_load(path)))
+        raise typer.Exit(remote_chat(_load_client(path)))
     _run_local(path)
+
+
+def _load_client(path: Path):
+    """The config for talking to a running stack, which needs only the client token."""
+    config = _load(path)
+    _stop_if_missing(_unavailable("gateway.client_token", config.gateway.client_token))
+    return config
 
 
 def _profile(path: Path) -> str:
@@ -453,6 +478,10 @@ def _registry_run(path: Path, here: bool, args: list[str], action, embeds: bool 
         raise typer.Exit(2)
     if config.is_stack and not here:
         _in_stack(config, ["saf", "registry", *args, "/etc/saf/config.yaml"])
+    if embeds:
+        _require_credentials(config)
+    else:
+        _stop_if_missing(_unavailable("tools.registry.url", config.tools.registry.url))
     from .gateway.app import resolve_keys
     from .gateway.tools import make_registry
 
@@ -548,6 +577,7 @@ def graph_load(
     if config.is_stack and not here:
         args = ["saf", "graph", "load", "-", "/etc/saf/config.yaml"]
         _in_stack(config, args + (["--replace"] if replace else []), stdin=raw.encode())
+    _stop_if_missing(_unavailable("tools.graph.auth", config.tools.graph.auth))
     from .gateway.tools import make_graph
 
     async def go():
