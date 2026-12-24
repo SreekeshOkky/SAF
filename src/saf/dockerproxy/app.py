@@ -96,6 +96,10 @@ def create_app(
                     raise Denied("a sandbox with this name is already staged")
                 staging = params["name"]
                 body = json.dumps(_staged(parsed, staging)).encode()
+            else:
+                # No other call needs a body, and old Docker versions take a HostConfig
+                # with `start`, which would replace the one checked at create.
+                body = b""
         except Denied as e:
             if staging is not None:  # only what this request copied
                 stager.remove(staging)

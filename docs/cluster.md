@@ -79,6 +79,8 @@ Put a load balancer in front of the gateway ports, or point clients at any one o
 
 `saf.yaml` holds no secret values. `secrets.yaml` (mode 0600) holds the generated Redis passwords, node token and client token (the `client-token` key, unless you set `gateway.client_token`) and, unless you pass `--no-keys`, your model keys read from the environment. Apply it and keep it out of version control; running `saf k8s` again reuses its generated values.
 
+The manifests are tested against a real Kubernetes API server, not on real nodes: no test has started a sandbox pod under gVisor on a kubelet. Try them on a test cluster first.
+
 What the manifests set up:
 
 - **Namespaces** `saf` and `saf-sandbox`, both with the `restricted` Pod Security Standard.

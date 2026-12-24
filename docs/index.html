@@ -248,6 +248,7 @@ curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>
       <li><b>A cluster job can run twice</b> if its executor dies after running it and before replying.</li>
       <li><b><code>saf up</code> with <code>cluster</code> still runs on one host.</b> It survives node crashes, not the loss of the host.</li>
       <li><b>The Kubernetes manifests are tested against a real API server, not real nodes.</b> Network policies also need a CNI that enforces them.</li>
+      <li><b>No test uses a live model provider.</b> The end-to-end tests run against a fake one.</li>
       <li><b>Embedding calls for the script registry don’t count towards budgets.</b></li>
       <li><b>The gateway’s Neo4j user can write.</b> Neo4j Community has no read-only users, so SAF’s own checks keep the agent read-only.</li>
     </ul>
@@ -311,7 +312,7 @@ curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>
 ["approvals.timeout","1h","Pending approvals expire after this long. Write it in seconds or minutes, such as 60m."],
 ["gateway.port","8080","Client API port on the host. Cluster gateway n uses port + n - 1."],
 ["gateway.bind","127.0.0.1","Host address the client API is published on. Set client_token before changing it."],
-["gateway.client_token","none; generated in cluster","Secret reference. Clients must then send it as a bearer token."],
+["gateway.client_token","none; generated in cluster","Secret reference. Clients must then send it as a bearer token. Without one, compose answers only on localhost or an IP address and refuses other web sites."],
 ["gateway.egress.allow","[]","Hosts agent-side tools may reach, such as docs.python.org or *.wikipedia.org. Enforced in compose and cluster."],
 ["gateway.egress.ports","[443]","Ports allowed for those hosts."],
 ["gateway.egress.allow_private","false","Allow hosts that resolve to private, loopback or link-local addresses."],

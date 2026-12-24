@@ -249,7 +249,9 @@ async def test_client_api_records_and_forwards_approvals(tmp_path):
         transport=httpx.MockTransport(agent),
         state=state,
     )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://g") as c:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+    ) as c:
         assert (await c.post("/v1/sessions")).json()["session_id"] == "abc123"
         assert "abc123" in state.sessions
         r = await c.post("/v1/sessions/abc123/messages", json={"prompt": "go"})
@@ -459,7 +461,7 @@ def client_for(tmp_path, state, agent):
         transport=httpx.MockTransport(agent),
         state=state,
     )
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://g")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost")
 
 
 TWO_CALLS = {

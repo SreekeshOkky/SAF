@@ -8,6 +8,7 @@ agent never listens on a network.
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import re
 import time
@@ -29,6 +30,35 @@ _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 def _bad_session(sid: str) -> JSONResponse | None:
     return None if _SESSION_ID.match(sid) else JSONResponse({"error": "bad session id"}, 400)
+
+
+def _host_name(netloc: str) -> str:
+    """``localhost:8080`` -> ``localhost``, ``[::1]:8080`` -> ``::1``."""
+    if netloc.startswith("["):
+        return netloc[1:].partition("]")[0].lower()
+    return netloc.partition(":")[0].lower().rstrip(".")
+
+
+def browser_refusal(host: str, origin: str | None) -> str | None:
+    """Why a request without a client token must not be served, or ``None``.
+
+    Without a token, a web page open in a browser on this machine could use the API.
+    A page can point its own domain name at 127.0.0.1 (DNS rebinding), so only
+    ``localhost`` and plain IP addresses are served: a page cannot rebind those. A page
+    on another site sends its own ``Origin``, so that must match the host.
+    """
+    name = _host_name(host)
+    if name != "localhost" and not name.endswith(".localhost"):
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            return "without gateway.client_token, use localhost or an IP address as the host"
+    if origin is not None and origin.lower() not in (
+        f"http://{host.lower()}",
+        f"https://{host.lower()}",
+    ):
+        return "without gateway.client_token, requests from other web sites are refused"
+    return None
 
 
 def create_client_app(
@@ -60,6 +90,13 @@ def create_client_app(
             if not hmac.compare_digest(sent.encode(), f"Bearer {token}".encode()):
                 audit.write("client.denied", path=request.url.path, reason="bad or missing token")
                 return JSONResponse({"error": "missing or wrong bearer token"}, 401)
+        if token is None and request.url.path != "/health":
+            refused = browser_refusal(
+                request.headers.get("host", ""), request.headers.get("origin")
+            )
+            if refused:
+                audit.write("client.denied", path=request.url.path, reason=refused)
+                return JSONResponse({"error": refused}, 403)
         return await call_next(request)
 
     async def forward(method: str, path: str, body: bytes | None = None) -> Response:

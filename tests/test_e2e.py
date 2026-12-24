@@ -5,12 +5,34 @@ import subprocess
 import sys
 
 import pytest
+from typer.testing import CliRunner
+
+from saf.cli import app as cli
 
 from .conftest import ServerThread, bwrap_available, docker_available, free_port
 from .fake_anthropic import create_fake_anthropic
 
 backend = "docker" if docker_available() else "subprocess" if bwrap_available() else None
 pytestmark = pytest.mark.skipif(backend is None, reason="needs Docker or bubblewrap")
+
+
+def test_saf_run_without_a_key_says_so_in_one_line(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "agent: {model: 'anthropic:claude-sonnet-5-5'}\n"
+        "credentials: {github: {env: GITHUB_TOKEN}}\n"
+        "tools: {github: {repos: [acme/app]}}\n"
+    )
+    result = CliRunner().invoke(cli, ["run", "hi", "-c", str(config)])
+    assert result.exit_code == 1
+    errors = [line for line in result.output.splitlines() if "warning" not in line]
+    assert errors == [
+        "error: credentials not available: anthropic (env:ANTHROPIC_API_KEY), "
+        "github (env:GITHUB_TOKEN)"
+    ]
+    assert not (tmp_path / "var").exists()  # nothing was started
 
 
 def test_saf_run_end_to_end(tmp_path):

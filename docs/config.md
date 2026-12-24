@@ -140,7 +140,7 @@ The client API's `POST /v1/sessions/{id}/approvals` needs one decision for each 
 | `timeout` | `600s` | Upstream request timeout. |
 | `port` | `8080` | `compose`: the client API port on the host. |
 | `bind` | `127.0.0.1` | `compose`: the host address the client API is published on. |
-| `client_token` | none | `compose`: a secret reference (`{env: ...}` or `{file: ...}`). When set, the client API requires `Authorization: Bearer <token>`. |
+| `client_token` | none | `compose`: a secret reference (`{env: ...}` or `{file: ...}`). When set, the client API requires `Authorization: Bearer <token>`. Without it, the API answers only when addressed as `localhost` or an IP address, and refuses requests whose `Origin` is another site, so a web page in your browser cannot use it. Set a token to reach the API under a host name. |
 | `egress.allow` | `[]` | `compose`: hosts agent-side tools may reach over HTTPS, such as `docs.python.org` or `*.wikipedia.org`. Empty means no egress. |
 | `egress.ports` | `[443]` | Ports allowed for those hosts. |
 | `egress.allow_private` | `false` | Allow hosts that resolve to private, loopback or link-local addresses. |

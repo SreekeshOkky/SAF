@@ -13,6 +13,6 @@ tested_by:
   - "[[test_compose]]"
 ---
 
-Allows only the calls a sandbox run needs, and only containers that match the definition in [[sandbox-spec]] with limits no looser than the config's. Unknown settings are refused unless empty, so a Docker option SAF has not heard of is not let through. `MaskedPaths` and `ReadonlyPaths` must be absent altogether, because an empty list there removes Docker's protection.
+Allows only the calls a sandbox run needs, and only containers that match the definition in [[sandbox-spec]] with limits no looser than the config's. Any key SAF does not use is refused, even with an empty value, for two reasons. Docker ignores the case of JSON keys and the last one wins, so `"user": ""` would undo the checked `User`. And an empty `MaskedPaths` or `ReadonlyPaths` removes Docker's own protection.
 
 Containers can be used only if this proxy created them. That list is in memory, so after a restart the proxy no longer lets the executor touch older containers.

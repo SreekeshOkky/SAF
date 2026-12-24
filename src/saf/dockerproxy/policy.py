@@ -36,11 +36,10 @@ def is_sandbox_name(name: str) -> bool:
     return bool(_SANDBOX_NAME.fullmatch(name or ""))
 
 
-# HostConfig keys that change Docker's defaults even when empty: ``[]`` means
-# "no masked paths", not "the default ones". They must be absent.
-_HOST_CONFIG_NEVER = {"MaskedPaths", "ReadonlyPaths"}
-
-# HostConfig keys a sandbox may set. Any other key must be absent or empty.
+# The only keys a create may have, spelled exactly like this. Any other key is refused
+# whatever its value. Docker matches JSON keys without regard to case and the last one
+# wins, so an "empty" ``"user": ""`` after ``"User"`` would undo it. And some keys change
+# Docker's defaults when empty: ``"MaskedPaths": []`` means no masked paths.
 _HOST_CONFIG_KEYS = {
     "NetworkMode",
     "CapDrop",
@@ -174,9 +173,7 @@ class Policy:
         if not isinstance(body, dict):
             raise Denied("create body must be a JSON object")
         c, lim = self.sandbox, self.sandbox.limits
-        extra = {k for k, v in body.items() if k not in _TOP_KEYS and v not in (None, {}, [], "")}
-        if extra:
-            raise Denied(f"create fields not allowed: {sorted(extra)}")
+        _only_keys(body, _TOP_KEYS, "create")
         _expect(body.get("Image") == c.image, "only the sandbox image may run")
         _expect(body.get("Cmd") == sandbox_command(c), "only the sandbox command may run")
         _expect(not body.get("Entrypoint"), "entrypoint overrides are not allowed")
@@ -190,16 +187,7 @@ class Policy:
 
         hc = body.get("HostConfig")
         _expect(isinstance(hc, dict), "HostConfig is required")
-        never = sorted(_HOST_CONFIG_NEVER & set(hc))
-        if never:
-            raise Denied(f"HostConfig fields not allowed: {never}")
-        extra = {
-            k
-            for k, v in hc.items()
-            if k not in _HOST_CONFIG_KEYS and v not in (None, {}, [], "", 0, False)
-        }
-        if extra:
-            raise Denied(f"HostConfig fields not allowed: {sorted(extra)}")
+        _only_keys(hc, _HOST_CONFIG_KEYS, "HostConfig")
         _expect(hc.get("NetworkMode") == "none", "NetworkMode must be none")
         _expect(hc.get("CapDrop") == ["ALL"], "all capabilities must be dropped")
         _expect(not hc.get("CapAdd"), "capabilities may not be added")
@@ -236,6 +224,8 @@ class Policy:
         )
 
         log = hc.get("LogConfig") or {}
+        _expect(isinstance(log, dict), "LogConfig must be an object")
+        _only_keys(log, {"Type", "Config"}, "LogConfig")
         _expect(log.get("Type") == "json-file", "log driver must be json-file")
         log_opts = log.get("Config") or {}
         _expect(
@@ -263,6 +253,12 @@ class Policy:
             dst.startswith("/") and dst not in ("/", "/proc", "/sys", "/dev", "/tmp", "/etc"),
             f"bind destination {dst} is not allowed",
         )
+
+
+def _only_keys(value: dict[str, Any], allowed: set[str], where: str) -> None:
+    extra = sorted(set(value) - allowed)
+    if extra:
+        raise Denied(f"{where} fields not allowed: {extra}")
 
 
 def _size(value: Any) -> int:
