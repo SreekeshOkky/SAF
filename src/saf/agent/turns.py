@@ -36,9 +36,9 @@ class Turn:
 def explain(e: BaseException) -> str:
     """A failure in one line, for the person."""
     if isinstance(e, ModelHTTPError):
-        body = e.body if isinstance(e.body, dict) else {}
-        inner = body.get("error", body)
+        inner = e.body.get("error", e.body) if isinstance(e.body, dict) else e.body
         why = inner.get("message") if isinstance(inner, dict) else inner
+        why = str(why)[:500] if why else ""
         text = f"the model provider answered {e.status_code} for {e.model_name}"
         text += f": {why}" if why else ""
         if e.status_code in (401, 403):

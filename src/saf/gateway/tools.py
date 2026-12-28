@@ -74,7 +74,7 @@ class SessionState:
     gateway tool that needs approval runs only for the exact approved call.
 
     A session the gateway hasn't seen for ``idle_timeout`` is forgotten (the
-    agent drops idle sessions on the same default), and at most
+    agent drops idle sessions after the same time), and at most
     ``max_sessions`` are kept.
     """
 

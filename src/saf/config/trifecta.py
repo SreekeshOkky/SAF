@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..agent.capabilities import names_in as capability_names
+from ..agent.capabilities import on_host
 from .models import SAFConfig
 
 # Pydantic AI capabilities that read the web (untrusted content) and can put
@@ -130,9 +131,10 @@ def check(config: SAFConfig) -> Trifecta:
     if services:
         for part in (t.private_data, t.untrusted_content, t.outbound):
             part.append(", ".join(services))
-    if not config.is_stack and "LocalWorkspace" in names:
-        t.private_data.append("LocalWorkspace")
-        t.outbound.append("LocalWorkspace")
+    host = on_host(config.agent) if not config.is_stack else []
+    if host:
+        t.private_data.append(", ".join(host))
+        t.outbound.append(", ".join(host))
     if config.gateway.egress.allow and config.is_stack:
         t.untrusted_content.append("gateway.egress.allow")
         t.outbound.append("gateway.egress.allow")

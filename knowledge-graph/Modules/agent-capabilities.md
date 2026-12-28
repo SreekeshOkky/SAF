@@ -14,4 +14,6 @@ Pydantic AI knows only its own capabilities by name. This module offers it the o
 
 `check` tells an unknown name from a missing package, which [[config-loader]] reports differently. A name Pydantic AI already uses keeps its meaning.
 
-Capabilities run in the agent process, not in the sandbox, and `approvals.ask` does not cover them.
+Pydantic AI accepts a capability as a name, `{Name: arguments}` or `{name, arguments}`, and `PrefixTools` holds another one inside. `specs_in` reads all of these with Pydantic AI's own parser.
+
+Capabilities run in the agent process, not in the sandbox, and `approvals.ask` does not cover them. `on_host` lists those that give the model the machine itself: a local workspace, or `Shell`, `FileSystem` or `Coder` with a `working_dir`. A new capability that makes its own local workspace must be added there.

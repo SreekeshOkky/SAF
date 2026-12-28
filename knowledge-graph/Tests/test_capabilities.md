@@ -12,4 +12,4 @@ tests:
   - "[[config-package]]"
 ---
 
-Builds agents with built-in and harness capabilities, and checks what `saf validate` says about unknown names, missing packages, `LocalWorkspace` in the `local` profile and capabilities that complete the lethal trifecta. Needs `pydantic-ai-harness`, which is in the dev group.
+Builds agents with built-in and harness capabilities, and checks what `saf validate` says about unknown names, missing packages, each way to reach the host in the `local` profile and capabilities that complete the lethal trifecta. Needs `pydantic-ai-harness`, which is in the dev group.

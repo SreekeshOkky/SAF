@@ -185,7 +185,11 @@ def _check_packages(config: SAFConfig, report: Report) -> None:
     from ..agent import capabilities
 
     missing = []
-    for name in capabilities.names_in(config.agent):
+    try:
+        names = capabilities.names_in(config.agent)
+    except ValidationError as e:  # one inside a wrapper; the spec check covers the rest
+        raise ConfigError("invalid agent.capabilities:\n" + _format_validation_error(e)) from e
+    for name in names:
         try:
             capabilities.check(name)
         except capabilities.MissingPackage as e:
@@ -202,10 +206,11 @@ def _check_packages(config: SAFConfig, report: Report) -> None:
         raise ConfigError("\n".join(missing))
     # In a stack the agent runs in the SAF image, which may have what this machine lacks.
     report.warnings += [f"not installed here, so not checked: {m}" for m in missing]
-    if not config.is_stack and "LocalWorkspace" in capabilities.names_in(config.agent):
+    host = capabilities.on_host(config.agent)
+    if host and not config.is_stack:
         report.warnings.append(
-            "LocalWorkspace in the local profile: capabilities such as Shell and FileSystem run "
-            "commands and change files on this machine as you, outside the sandbox. "
+            f"{', '.join(host)} in the local profile: capabilities such as Shell and FileSystem "
+            "run commands and change files on this machine as you, outside the sandbox. "
             "Use the compose profile to keep them in the agent's container"
         )
 

@@ -27,7 +27,7 @@ The gateway, executor and agent are separate processes started by `saf run` or `
 - Each `runtime_dir` is locked while a session runs, so a second session on the same config is refused instead of taking over the first one's sockets.
 - Model-written code runs in a real sandbox (Docker or bubblewrap), so it cannot read your keys, your home directory, or the network.
 - **Limit:** all three processes run as your user. Code that compromised the *agent process itself* (not the sandbox) could read the gateway's memory or files your user can read. The agent process does not execute model-written code, so this needs a bug in SAF, Pydantic AI or a dependency. Use the `compose` profile when that matters.
-- **Limit:** capabilities run in the agent process, outside the sandbox. `LocalWorkspace` with `Shell`, `FileSystem` or similar lets the model run commands and change files as you; `saf validate` warns about it. In the `compose` profile they are confined to the agent's container.
+- **Limit:** capabilities run in the agent process, outside the sandbox. `LocalWorkspace`, or `Shell`, `FileSystem` or `Coder` with a `working_dir`, lets the model run commands and change files as you; `saf validate` warns about it. In the `compose` profile they are confined to the agent's container.
 - **Limit:** the agent process has your machine's network. Pydantic AI capabilities that fetch URLs or start MCP servers run in the agent process with that access. The `compose` profile gives the agent no network.
 - **Limit:** the executor uses the Docker CLI with your Docker access, and `gateway.egress` and `gateway.client_token` have no effect. Budgets apply.
 

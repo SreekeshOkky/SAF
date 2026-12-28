@@ -51,7 +51,12 @@ async def serve_gateway_node(config: SAFConfig, agent_url: str, host: str = "0.0
         raise RuntimeError("gateway.client_token must differ from cluster.node_token")
     redis = _redis(config.bus.url)
     prefix = config.bus.prefix
-    state = RedisState(redis, prefix, approval_timeout=config.approvals.timeout)
+    state = RedisState(
+        redis,
+        prefix,
+        approval_timeout=config.approvals.timeout,
+        idle_timeout=config.session_idle,
+    )
     budget = RedisBudget(redis, config.gateway.budgets, prefix)
     internal = create_app(
         config, state=state, budget=budget, bus=JobBus(redis, prefix), node_token=node_token

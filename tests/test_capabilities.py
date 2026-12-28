@@ -50,5 +50,43 @@ def test_local_workspace_is_called_out_only_where_it_reaches_the_host():
     assert not any("outside the sandbox" in w for w in stack.warnings)
 
 
+@pytest.mark.parametrize(
+    "cap",
+    [
+        {"LocalWorkspace": "."},
+        {"Shell": {"working_dir": "."}},
+        {"FileSystem": {"working_dir": "."}},
+        {"name": "Shell", "arguments": {"working_dir": "."}},
+        {"PrefixTools": {"prefix": "a", "capability": {"LocalWorkspace": "."}}},
+        {"PrefixTools": {"prefix": "a", "capability": {"Shell": {"working_dir": "."}}}},
+    ],
+)
+def test_every_way_to_reach_the_host_is_called_out(tmp_path, cap):
+    report = cfg(cap, "WebFetch")
+    build_agent(report.config, tmp_path / "gateway.sock")  # these are configs that work
+    assert any("outside the sandbox" in w for w in report.warnings)
+    assert any("trifecta" in w for w in report.warnings)  # with something that reads the web
+    assert not any("outside the sandbox" in w for w in cfg(cap, profile="compose").warnings)
+
+
+@pytest.mark.parametrize("cap", ["Shell", {"DockerContainer": {"working_dir": "/workspace"}}])
+def test_a_workspace_elsewhere_is_not_called_out(cap):
+    assert not any("outside the sandbox" in w for w in cfg(cap).warnings)
+
+
+def test_the_long_form_of_a_capability_loads(tmp_path):
+    cap = {"name": "Thinking", "arguments": {"effort": "low"}}
+    build_agent(cfg(cap).config, tmp_path / "gateway.sock")
+    with pytest.raises(ConfigError, match="unknown capability 'Nonsense'"):
+        cfg({"name": "Nonsense", "arguments": None})
+
+
+def test_a_wrapped_capability_is_checked():
+    with pytest.raises(ConfigError, match="unknown capability 'Nonsense'"):
+        cfg({"PrefixTools": {"prefix": "a", "capability": "Nonsense"}})
+    with pytest.raises(ConfigError, match="agent.capabilities"):
+        cfg({"PrefixTools": {"prefix": "a", "capability": 3}})
+
+
 def test_service_capabilities_count_for_the_trifecta():
     assert any("trifecta" in w and "Slack" in w for w in cfg("Slack").warnings)

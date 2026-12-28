@@ -126,7 +126,7 @@ A server that cannot be reached at start is logged as `mcp.error`, and the rest 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ask` | `[github_comment, github_create_issue, registry_save]` | Tool names or `fnmatch` patterns (`run_python`, `notes_*`) that need a person's yes before they run. Setting it replaces the default. |
-| `timeout` | `1h` | Pending approvals expire after this long. The next prompt then drops the paused turn and starts a new one. |
+| `timeout` | `1h` | Pending approvals expire after this long. The next prompt then drops the paused turn and starts a new one. In the stack profiles, a session unused for this long plus an hour is forgotten, and its next request gets a 404. |
 
 In the `compose` profile, approvals for gateway tools (GitHub and MCP) are enforced by the gateway. For `run_python`, and in the `local` profile, the agent process asks; see SECURITY.md.
 

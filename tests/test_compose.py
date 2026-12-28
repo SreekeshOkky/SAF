@@ -776,6 +776,30 @@ def test_hanging_up_early_still_counts(tmp_path, sock_dir):
     assert "llm.request" in (tmp_path / "gateway.jsonl").read_text()
 
 
+async def test_embeddings_are_not_counted_as_written_text(tmp_path):
+    from saf.gateway import create_app
+
+    reply = {
+        "data": [{"object": "embedding", "index": 0, "embedding": "A" * 8192}],
+        "usage": {"prompt_tokens": 5, "total_tokens": 5},
+    }
+    config = parse_config(
+        {
+            "agent": {"model": "acme:x"},
+            "gateway": {
+                "audit": {"sink": "none"},
+                "upstreams": {"acme": {"url": "http://up", "requires_key": False}},
+            },
+        },
+        base_dir=tmp_path,
+    ).config
+    upstream = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    app = create_app(config, transport=upstream)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://g") as c:
+        r = await c.post("/llm/acme/embeddings", json={"input": "hi"})
+    assert r.status_code == 200 and app.state.budget.total_tokens == 5
+
+
 # ---- sandbox output ---------------------------------------------------------
 
 

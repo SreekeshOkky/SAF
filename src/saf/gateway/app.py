@@ -406,7 +406,12 @@ def create_app(
                     billed = response.status_code < 400 and not path.lower().endswith(
                         ("count_tokens", ":counttokens")
                     )
-                    tokens_in, tokens_out = meter.finish(len(body), complete) if billed else (0, 0)
+                    embeds = path.lower().endswith(
+                        ("embeddings", ":embedcontent", ":batchembedcontents")
+                    )
+                    tokens_in, tokens_out = (
+                        meter.finish(len(body), complete, writes=not embeds) if billed else (0, 0)
+                    )
                     await _a(budget.add(session, tokens_in + tokens_out))
                     audit.write(
                         "llm.request",

@@ -645,6 +645,51 @@ async def test_expired_approvals_do_not_lock_the_session(tmp_path):
     assert len(calls[-1]) == 1  # the abandoned turn is not in the history
 
 
+async def test_a_session_outlives_its_approvals(tmp_path, monkeypatch):
+    """With the default timeouts, a person can come back after the approval expired."""
+    from saf.gateway import serve
+
+    config = cfg(tmp_path, tools={"github": GITHUB}).config
+    made = {}
+
+    class Stop(Exception):
+        pass
+
+    def capture(config, state):
+        made["state"] = state
+        raise Stop
+
+    monkeypatch.setattr(serve, "create_app", capture)
+    monkeypatch.setattr(serve.os, "umask", lambda mask: 0)
+    with pytest.raises(Stop):
+        await serve.serve_gateway(config, tmp_path / "l", tmp_path / "e", tmp_path / "a")
+    state = made["state"]
+    state.add("s1")
+    state.expect("s1", [{"id": "c1", "tool": "github_comment", "args": {}}])
+    later = config.approvals.timeout + 60  # as if the person came back a minute too late
+    state.pending[("s1", "c1")].expires -= later
+    state.sessions["s1"] -= later
+    assert state.waiting("s1") == set() and state.known("s1")
+
+
+async def test_a_session_the_gateway_forgot_is_a_plain_404(tmp_path):
+    seen = []
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        return httpx.Response(200, json={"session_id": "s1"})
+
+    state = SessionState(enforce=True)
+    async with client_for(tmp_path, state, agent) as c:
+        await c.post("/v1/sessions")
+        state.end("s1")
+        r = await c.post("/v1/sessions/s1/messages", json={"prompt": "go"})
+        assert (r.status_code, r.json()["error"]) == (404, "unknown session")
+        r = await c.post("/v1/sessions/s1/approvals", json={"decisions": {"c": True}})
+        assert r.status_code == 404
+    assert ("DELETE", "/sessions/s1") in seen and ("POST", "/sessions/s1/messages") not in seen
+
+
 async def test_mcp_server_that_was_down_is_connected_later(tmp_path, sock_dir, monkeypatch):
     import asyncio
 

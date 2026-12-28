@@ -20,6 +20,7 @@ tests:
   - "[[gateway-client]]"
   - "[[gateway-github]]"
   - "[[gateway-package]]"
+  - "[[gateway-serve]]"
   - "[[gateway-tools]]"
   - "[[gateway-usage]]"
 ---

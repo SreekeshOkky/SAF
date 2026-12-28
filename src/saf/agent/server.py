@@ -52,10 +52,11 @@ def create_app(
     egress_socket: Path | None = None,
     agent: Agent[Any, Any] | None = None,
     max_sessions: int = 1000,
-    idle_timeout: float = 3600.0,
+    idle_timeout: float | None = None,
 ) -> FastAPI:
     agent = agent or build_agent(config, gateway_socket, executor_socket)
     wait = config.approvals.timeout
+    idle_timeout = config.session_idle if idle_timeout is None else idle_timeout
     sessions: dict[str, Session] = {}
 
     def evict() -> None:

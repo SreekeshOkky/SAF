@@ -155,10 +155,20 @@ def create_client_app(
             state.add(str(sid))
         return response
 
+    async def _gone(sid: str) -> Response | None:
+        """Refuse a session the gateway forgot (idle, or from before a restart). Its model
+        calls would be refused, so the agent forgets it as well."""
+        if state.known(sid):
+            return None
+        await forward("DELETE", f"/sessions/{sid}")
+        return JSONResponse({"error": "unknown session"}, 404)
+
     @app.post("/v1/sessions/{sid}/messages")
     async def message(sid: str, request: Request):
         if bad := _bad_session(sid):
             return bad
+        if gone := await _gone(sid):
+            return gone
         return _record(
             sid, await forward("POST", f"/sessions/{sid}/messages", await request.body())
         )
@@ -176,6 +186,8 @@ def create_client_app(
             decisions = {str(k): bool(v) for k, v in decisions.items()}
         except (ValueError, KeyError, TypeError, AssertionError):
             return JSONResponse({"error": 'body must be {"decisions": {"<call id>": true}}'}, 400)
+        if gone := await _gone(sid):
+            return gone
         refused = state.decide(sid, decisions)
         if refused:
             return JSONResponse({"error": refused}, 409)

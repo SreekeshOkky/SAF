@@ -109,9 +109,12 @@ class UsageMeter:
             for item in value:
                 self._walk(item)
 
-    def finish(self, request_bytes: int = 0, complete: bool = True) -> tuple[int, int]:
+    def finish(
+        self, request_bytes: int = 0, complete: bool = True, writes: bool = True
+    ) -> tuple[int, int]:
         """Input and output tokens. ``request_bytes`` is the size of the request, used to
-        estimate its tokens; ``complete`` is false if the reply was not read to its end."""
+        estimate its tokens; ``complete`` is false if the reply was not read to its end;
+        ``writes`` is false for a model that writes nothing, such as an embedding model."""
         if self._pending:
             self._line(self._pending)
             self._pending = b""
@@ -121,7 +124,7 @@ class UsageMeter:
         tokens_out = sum(self.counts.get(k, 0) for k in OUTPUT_KEYS)
         if not tokens_in:
             tokens_in = request_bytes // BYTES_PER_TOKEN
-        if not tokens_out or not complete:
+        if writes and (not tokens_out or not complete):
             # A stream sends about a token per event, or several at a time.
             events = self._events if self._saw_events else 0
             tokens_out = max(tokens_out, events, self._text // BYTES_PER_TOKEN)

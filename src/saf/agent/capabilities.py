@@ -12,7 +12,7 @@ import pkgutil
 from importlib.metadata import entry_points
 from typing import Any
 
-from pydantic_ai.agent.spec import CapabilityNamespace
+from pydantic_ai.agent.spec import CapabilityNamespace, CapabilitySpec
 from pydantic_ai.capabilities import CAPABILITY_TYPES
 
 HARNESS = "pydantic_ai_harness"
@@ -23,15 +23,42 @@ class MissingPackage(Exception):
     """The capability may exist, but a package it needs is not installed here."""
 
 
+# Capabilities that wrap another one, and the argument that holds it.
+_WRAPPERS = {"PrefixTools": "capability"}
+
+# Workspaces that are this machine itself, and the capabilities that make one of their own
+# when they are given a ``working_dir``. Sandbox and SSH workspaces take one too, elsewhere.
+_HOST_WORKSPACES = ("LocalWorkspace", "WindowsWorkspace")
+_TAKE_WORKING_DIR = ("Coder", "FileSystem", "Shell")
+
+
+def specs_in(agent: dict[str, Any]) -> list[CapabilitySpec]:
+    """The capabilities an ``agent:`` block uses, in any form Pydantic AI accepts, with
+    those inside a wrapper after it."""
+    found = []
+    waiting = list(agent.get("capabilities") or [])
+    while waiting:
+        spec = CapabilitySpec.model_validate(waiting.pop(0))
+        found.append(spec)
+        inner = spec.kwargs.get(_WRAPPERS.get(spec.name, ""))
+        if inner is not None:
+            waiting.insert(0, inner)
+    return found
+
+
 def names_in(agent: dict[str, Any]) -> list[str]:
     """The capability names an ``agent:`` block uses."""
-    names = []
-    for cap in agent.get("capabilities") or []:
-        if isinstance(cap, str):
-            names.append(cap)
-        elif isinstance(cap, dict) and cap:
-            names.append(str(next(iter(cap))))
-    return names
+    return [spec.name for spec in specs_in(agent)]
+
+
+def on_host(agent: dict[str, Any]) -> list[str]:
+    """The capabilities that give the model the machine the agent runs on."""
+    return [
+        spec.name
+        for spec in specs_in(agent)
+        if spec.name in _HOST_WORKSPACES
+        or (spec.name in _TAKE_WORKING_DIR and spec.kwargs.get("working_dir") is not None)
+    ]
 
 
 def _harness_targets() -> dict[str, str]:

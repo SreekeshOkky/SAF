@@ -584,6 +584,12 @@ class SAFConfig(_Strict):
         return 2 * (timeout + 60) + self.cluster.job_grace + 5
 
     @property
+    def session_idle(self) -> float:
+        """Seconds a session is kept without use: an hour more than an approval may wait, so
+        the session is still there when the person comes back to an expired one."""
+        return self.approvals.timeout + 3600.0
+
+    @property
     def is_stack(self) -> bool:
         """True for the profiles ``saf up`` runs as containers."""
         return self.profile in ("compose", "cluster")
