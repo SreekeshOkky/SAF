@@ -11,6 +11,7 @@ depends_on:
   - "[[config-secrets]]"
 tested_by:
   - "[[test_agent]]"
+  - "[[test_capabilities]]"
   - "[[test_cluster]]"
   - "[[test_compose]]"
   - "[[test_config]]"

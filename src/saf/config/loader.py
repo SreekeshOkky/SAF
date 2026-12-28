@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,7 @@ def parse_config(
         raise ConfigError("invalid agent spec:\n" + _format_validation_error(e)) from e
 
     report = Report(config=config)
+    _check_packages(config, report)
     if config.is_stack:
         if config.sandbox is not None and config.sandbox.backend != "docker":
             raise ConfigError(
@@ -172,6 +174,40 @@ def parse_config(
                 "access. Use it only for tests."
             )
     return report
+
+
+# Model providers whose client is an optional extra of SAF.
+_PROVIDER_EXTRAS = {"groq": "groq", "mistral": "mistralai"}
+
+
+def _check_packages(config: SAFConfig, report: Report) -> None:
+    """Find capabilities and providers the agent could not load, before it starts."""
+    from ..agent import capabilities
+
+    missing = []
+    for name in capabilities.names_in(config.agent):
+        try:
+            capabilities.check(name)
+        except capabilities.MissingPackage as e:
+            missing.append(str(e))
+        except ValueError as e:
+            raise ConfigError(str(e)) from e
+    module = _PROVIDER_EXTRAS.get(config.provider)
+    if module is not None and importlib.util.find_spec(module) is None:
+        missing.append(
+            f"provider {config.provider!r} needs an extra package "
+            f"(`uv sync --extra {config.provider}`)"
+        )
+    if missing and not config.is_stack:
+        raise ConfigError("\n".join(missing))
+    # In a stack the agent runs in the SAF image, which may have what this machine lacks.
+    report.warnings += [f"not installed here, so not checked: {m}" for m in missing]
+    if not config.is_stack and "LocalWorkspace" in capabilities.names_in(config.agent):
+        report.warnings.append(
+            "LocalWorkspace in the local profile: capabilities such as Shell and FileSystem run "
+            "commands and change files on this machine as you, outside the sandbox. "
+            "Use the compose profile to keep them in the agent's container"
+        )
 
 
 def _anchor_secret_files(config: SAFConfig) -> None:

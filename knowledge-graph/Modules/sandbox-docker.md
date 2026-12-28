@@ -10,6 +10,7 @@ depends_on:
   - "[[sandbox-base]]"
   - "[[sandbox-spec]]"
 tested_by:
+  - "[[test_compose]]"
   - "[[test_kubernetes]]"
   - "[[test_sandbox]]"
 ---

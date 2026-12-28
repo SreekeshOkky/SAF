@@ -15,7 +15,7 @@ classifiers = [
     "Topic :: Security",
 ]
 dependencies = [
-    "pydantic-ai-slim[anthropic,openai,google,mcp]>=2.80",
+    "pydantic-ai-slim[anthropic,openai,google,mcp]>=2.83",
     "pydantic>=2.10",
     "fastapi>=0.115",
     "uvicorn>=0.30",
@@ -31,6 +31,7 @@ mistral = ["pydantic-ai-slim[mistral]"]
 harness = ["pydantic-ai-harness"]
 registry = ["asyncpg>=0.29"]
 graph = ["neo4j>=5.20"]
+all = ["saf-agent[groq,mistral,harness,registry,graph]"]  # what the SAF image has
 
 [project.scripts]
 saf = "saf.cli:app"
@@ -45,6 +46,8 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
     "fastmcp-slim[server]",
+    "pydantic-ai-harness",
+    "pydantic-ai-slim[groq,mistral]",
     "asyncpg>=0.29",
     "neo4j>=5.20",
 ]

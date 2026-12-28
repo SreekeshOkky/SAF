@@ -8,9 +8,10 @@ source:
 depends_on:
   - "[[agent-link]]"
   - "[[providers]]"
-tested_by: []
+tested_by:
+  - "[[test_harness]]"
 ---
 
-A Pydantic AI toolset for [[Brokered Tools]]. It lists tools from the gateway on first use and caches the list for the life of the process, so a tool that appears in the gateway later is not seen until the agent restarts.
+A Pydantic AI toolset for [[Brokered Tools]]. It lists tools from the gateway and asks again every few seconds, so tools of an MCP server that comes up late appear without a restart. If the gateway does not answer, the old list stays.
 
 Tools the gateway marks for approval are declared `unapproved`, which makes the run pause. That is a convenience for the honest agent; the enforcement is in [[gateway-app]]. A 422 from the gateway becomes a `ModelRetry`, so the model can correct its arguments. Any other failure is returned to the model as text.

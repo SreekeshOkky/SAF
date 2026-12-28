@@ -51,14 +51,14 @@ COPY pyproject.toml README.md LICENSE NOTICE /src/
 COPY src /src/src
 RUN --mount=type=secret,id=build_ca,required=false \\
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
-    pip install --no-cache-dir --disable-pip-version-check "/src[registry,graph]"
+    pip install --no-cache-dir --disable-pip-version-check "/src[all]"
 ENTRYPOINT ["saf"]
 """
 DOCKERFILE_FROM_PYPI = """\
 FROM python:3.12-slim
 RUN --mount=type=secret,id=build_ca,required=false \\
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
-    pip install --no-cache-dir --disable-pip-version-check "saf-agent[registry,graph]=={version}"
+    pip install --no-cache-dir --disable-pip-version-check "saf-agent[all]=={version}"
 ENTRYPOINT ["saf"]
 """
 

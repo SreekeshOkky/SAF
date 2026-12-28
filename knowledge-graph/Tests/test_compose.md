@@ -8,15 +8,22 @@ source:
 tests:
   - "[[agent-server]]"
   - "[[audit]]"
+  - "[[cli]]"
   - "[[config-models]]"
   - "[[config-package]]"
+  - "[[conftest]]"
   - "[[deploy-compose]]"
   - "[[dockerproxy-app]]"
   - "[[dockerproxy-policy]]"
   - "[[dockerproxy-stage]]"
+  - "[[executor-package]]"
   - "[[gateway-client]]"
   - "[[gateway-egress]]"
+  - "[[gateway-package]]"
   - "[[gateway-usage]]"
+  - "[[sandbox-docker]]"
+  - "[[sandbox-engine]]"
+  - "[[sandbox-package]]"
   - "[[sandbox-spec]]"
 ---
 

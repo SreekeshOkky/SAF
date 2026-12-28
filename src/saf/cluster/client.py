@@ -71,8 +71,11 @@ def create_cluster_client_app(
         if not await lock.acquire():
             return JSONResponse({"error": "this session is busy with another turn"}, 409)
         try:
-            history, pending = await state.load(sid)
-            if "prompt" in body and pending:
+            history, pending, start = await state.load(sid)
+            # Calls nobody answered in time. Nothing else can end that turn, so a new
+            # prompt drops it.
+            expired = "prompt" in body and bool(pending) and not await state.waiting(sid)
+            if "prompt" in body and pending and not expired:
                 return JSONResponse({"error": "answer the pending approvals first"}, 409)
             if "decisions" in body:
                 refused = await state.decide(sid, body["decisions"])
@@ -83,12 +86,19 @@ def create_cluster_client_app(
                 # The history and pending calls stay as they were. Put the pending
                 # calls back to waiting, so the person can decide again (or the
                 # session would refuse both a new prompt and new decisions).
-                if pending:
+                if pending and not expired:
                     await state.expect(sid, pending)
                 else:
                     await state.drop(sid)
 
-            payload = {**body, "session_id": sid, "history": history.decode(), "pending": pending}
+            payload = {
+                **body,
+                "session_id": sid,
+                "history": history.decode(),
+                "pending": pending,
+                "start": start,
+                "expired": expired,
+            }
             try:
                 r = await agents.post("/turn", json=payload)
             except httpx.HTTPError as e:
@@ -106,13 +116,14 @@ def create_cluster_client_app(
             try:
                 reply, new_history = data["reply"], data["history"]
                 new_pending = data.get("pending") or []
+                new_start = int(data.get("start") or 0)
                 assert isinstance(reply, dict) and isinstance(new_history, str)
                 assert isinstance(new_pending, list)
-            except (KeyError, TypeError, AssertionError):
+            except (KeyError, TypeError, ValueError, AssertionError):
                 await roll_back()
                 audit.write("client.error", session=sid, error="bad agent reply")
                 return JSONResponse({"error": "the agent node sent a malformed reply"}, 502)
-            await state.save(sid, new_history.encode(), new_pending)
+            await state.save(sid, new_history.encode(), new_pending, new_start)
             if reply.get("status") == "needs_approval":
                 await state.expect(sid, new_pending)
             else:

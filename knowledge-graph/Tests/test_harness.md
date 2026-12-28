@@ -7,6 +7,9 @@ source:
   - "tests/test_harness.py"
 tests:
   - "[[agent-builder]]"
+  - "[[agent-gateway-tools]]"
+  - "[[agent-link]]"
+  - "[[agent-server]]"
   - "[[agent-turns]]"
   - "[[approve]]"
   - "[[audit]]"

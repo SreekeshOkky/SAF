@@ -2135,6 +2135,12 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+all = [
+    { name = "asyncpg" },
+    { name = "neo4j" },
+    { name = "pydantic-ai-harness" },
+    { name = "pydantic-ai-slim", extra = ["groq", "mistral"] },
+]
 graph = [
     { name = "neo4j" },
 ]
@@ -2156,6 +2162,8 @@ dev = [
     { name = "asyncpg" },
     { name = "fastmcp-slim", extra = ["server"] },
     { name = "neo4j" },
+    { name = "pydantic-ai-harness" },
+    { name = "pydantic-ai-slim", extra = ["groq", "mistral"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -2169,21 +2177,24 @@ requires-dist = [
     { name = "neo4j", marker = "extra == 'graph'", specifier = ">=5.20" },
     { name = "pydantic", specifier = ">=2.10" },
     { name = "pydantic-ai-harness", marker = "extra == 'harness'" },
-    { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "google", "mcp"], specifier = ">=2.80" },
+    { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "google", "mcp"], specifier = ">=2.83" },
     { name = "pydantic-ai-slim", extras = ["groq"], marker = "extra == 'groq'" },
     { name = "pydantic-ai-slim", extras = ["mistral"], marker = "extra == 'mistral'" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "redis", specifier = ">=5.0" },
+    { name = "saf-agent", extras = ["groq", "mistral", "harness", "registry", "graph"], marker = "extra == 'all'" },
     { name = "typer", specifier = ">=0.12" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]
-provides-extras = ["groq", "mistral", "harness", "registry", "graph"]
+provides-extras = ["groq", "mistral", "harness", "registry", "graph", "all"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "asyncpg", specifier = ">=0.29" },
     { name = "fastmcp-slim", extras = ["server"] },
     { name = "neo4j", specifier = ">=5.20" },
+    { name = "pydantic-ai-harness" },
+    { name = "pydantic-ai-slim", extras = ["groq", "mistral"] },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24" },
     { name = "ruff", specifier = ">=0.6" },

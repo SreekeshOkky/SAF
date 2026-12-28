@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import anyio
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -134,6 +135,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        tools.on_event = audit.write
         await tools.start()
         for name, error in tools.errors.items():
             audit.write(
@@ -390,29 +392,37 @@ def create_app(
         async def relay() -> AsyncIterator[bytes]:
             sent = 0
             meter = UsageMeter()
+            complete = False
             try:
                 async for chunk in response.aiter_bytes():  # decoded; content-encoding is dropped
                     sent += len(chunk)
                     meter.feed(chunk)
                     yield chunk
+                complete = True
             finally:
-                await response.aclose()
-                tokens_in, tokens_out = meter.finish()
-                await _a(budget.add(session, tokens_in + tokens_out))
-                audit.write(
-                    "llm.request",
-                    id=request_id,
-                    provider=provider,
-                    method=request.method,
-                    path="/" + path,
-                    status=response.status_code,
-                    session=session,
-                    tokens_in=tokens_in,
-                    tokens_out=tokens_out,
-                    request_bytes=len(body),
-                    response_bytes=sent,
-                    ms=round((time.monotonic() - started) * 1000),
-                )
+                # Shielded: an agent that hangs up early must not skip the accounting.
+                with anyio.CancelScope(shield=True):
+                    # Errors are not billed, and neither is counting tokens.
+                    billed = response.status_code < 400 and not path.lower().endswith(
+                        ("count_tokens", ":counttokens")
+                    )
+                    tokens_in, tokens_out = meter.finish(len(body), complete) if billed else (0, 0)
+                    await _a(budget.add(session, tokens_in + tokens_out))
+                    audit.write(
+                        "llm.request",
+                        id=request_id,
+                        provider=provider,
+                        method=request.method,
+                        path="/" + path,
+                        status=response.status_code,
+                        session=session,
+                        tokens_in=tokens_in,
+                        tokens_out=tokens_out,
+                        request_bytes=len(body),
+                        response_bytes=sent,
+                        ms=round((time.monotonic() - started) * 1000),
+                    )
+                    await response.aclose()
 
         out_headers = {
             k: v for k, v in response.headers.items() if k.lower() not in _DROP_RESPONSE_HEADERS

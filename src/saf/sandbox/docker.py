@@ -53,8 +53,9 @@ def choose_runtime(config: SandboxConfig, runtimes: list[str], profile: str) -> 
         wanted = "runsc" if "runsc" in runtimes else "runc"
     if wanted == "runc" and profile != "local" and not config.allow_runc:
         raise SandboxUnavailable(
-            f"gVisor is required in the {profile} profile; install it or set "
-            "sandbox.allow_runc: true"
+            f"gVisor is required in the {profile} profile and Docker doesn't have it. Install it "
+            "(https://gvisor.dev/docs/user_guide/install/), or set sandbox.allow_runc: true to "
+            "use Docker's default runtime, which shares the host's kernel with the sandbox"
         )
     return wanted
 
@@ -159,6 +160,9 @@ class DockerBackend:
                 output_limit=self.config.limits.output,
                 on_timeout=[self.docker, "kill", name],
             )
+            # 125 with this prefix is the docker CLI's own failure, not the code's.
+            if result.exit_code == 125 and result.stderr.startswith("docker: "):
+                raise SandboxUnavailable(result.stderr.strip()[:500])
             if result.exit_code == 124:
                 result.timed_out = True
             return result

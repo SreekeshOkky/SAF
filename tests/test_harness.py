@@ -606,3 +606,75 @@ def test_trifecta_needs_approval_for_every_mcp_tool(tmp_path):
     assert not outbound(["notes_*"]) and not outbound(["*"]) and not outbound(["note*"])
     assert not outbound(["notes_send"], tools=["send"])
     assert outbound(["notes_send"], tools=["send", "read"])
+
+
+async def test_expired_approvals_do_not_lock_the_session(tmp_path):
+    import asyncio
+
+    from saf.agent.server import create_app as create_agent_app
+
+    config = cfg(tmp_path, tools={"github": GITHUB}, approvals={"timeout": "300ms"}).config
+    calls = []
+
+    def respond(messages, info: AgentInfo) -> ModelResponse:
+        calls.append(messages)
+        if len(calls) == 1:
+            return ModelResponse(parts=[ToolCallPart("pub", {}, tool_call_id="c1")])
+        return ModelResponse(parts=[TextPart("hello")])
+
+    from pydantic_ai import Agent, DeferredToolRequests, Tool
+
+    agent = Agent(
+        FunctionModel(respond),
+        tools=[Tool(lambda: "ok", name="pub", description="x", requires_approval=True)],
+        output_type=[str, DeferredToolRequests],
+    )
+    inner = httpx.ASGITransport(app=create_agent_app(config, tmp_path / "x", None, agent=agent))
+    state = SessionState(enforce=True, approval_timeout=config.approvals.timeout)
+    async with client_for(tmp_path, state, inner.handle_async_request) as c:
+        sid = (await c.post("/v1/sessions")).json()["session_id"]
+        url = f"/v1/sessions/{sid}"
+        r = await c.post(f"{url}/messages", json={"prompt": "publish"})
+        assert r.json()["status"] == "needs_approval"
+        assert (await c.post(f"{url}/messages", json={"prompt": "x"})).status_code == 409
+        await asyncio.sleep(0.4)
+        r = await c.post(f"{url}/approvals", json={"decisions": {"c1": True}})
+        assert r.status_code == 409 and "expired" in r.json()["error"]
+        r = await c.post(f"{url}/messages", json={"prompt": "never mind"})
+        assert r.status_code == 200 and r.json()["output"] == "hello"
+    assert len(calls[-1]) == 1  # the abandoned turn is not in the history
+
+
+async def test_mcp_server_that_was_down_is_connected_later(tmp_path, sock_dir, monkeypatch):
+    import asyncio
+
+    from saf.agent import gateway_tools
+    from saf.agent.link import Link
+    from saf.gateway import tools as tools_mod
+
+    class Flaky(FakeMcp):
+        up = False
+
+        async def __aenter__(self):
+            if not self.up:
+                raise RuntimeError("connection refused")
+            return self
+
+    monkeypatch.setattr(tools_mod, "RETRY_AFTER", 0.05)
+    monkeypatch.setattr(gateway_tools, "LIST_FOR", 0.0)
+    config = cfg(tmp_path, mcp={"docs": {"url": "http://x/mcp"}}).config
+    server = Flaky(["search"])
+    tools = GatewayTools(config, {}, mcp_clients={"docs": server})
+    app = create_app(config, keys={}, tools=tools)
+    sock = sock_dir / "g.sock"
+    with ServerThread(app, uds=str(sock)):
+        toolset = gateway_tools.GatewayToolset(Link(socket=sock), CURRENT_SESSION)
+        assert await toolset.get_tools(None) == {} and "docs" in tools.errors
+        server.up = True
+        for _ in range(100):
+            if found := await toolset.get_tools(None):
+                break
+            await asyncio.sleep(0.05)
+        assert list(found) == ["docs_search"]  # the agent sees it without a restart
+        assert tools.errors == {}
+    assert '"mcp.connected"' in (tmp_path / "audit" / "gateway.jsonl").read_text()

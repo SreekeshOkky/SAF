@@ -14,7 +14,7 @@ from typing import Any
 from redis.asyncio import Redis
 
 from ..config.models import BudgetConfig
-from ..gateway.tools import args_digest
+from ..gateway.tools import NOTHING_WAITING, args_digest
 
 _CONSUME = """
 local raw = redis.call('HGET', KEYS[1], ARGV[1])
@@ -38,12 +38,10 @@ for k, _ in pairs(waiting) do
   if decisions[k] == nil then return 'missing' end
   n = n + 1
 end
-local m = 0
+if n == 0 then return 'none' end
 for k, _ in pairs(decisions) do
   if waiting[k] == nil then return 'unknown' end
-  m = m + 1
 end
-if n == 0 then return 'none' end
 for k, ok in pairs(decisions) do
   if ok then
     local e = waiting[k]
@@ -124,7 +122,7 @@ class RedisState:
             "ok": None,
             "missing": "give a decision for every pending call",
             "unknown": "no pending approval for one of those call ids",
-            "none": "nothing is waiting for approval",
+            "none": NOTHING_WAITING,
         }[result]
 
     async def consume(self, session: str, call_id: str, tool: str, args: Any) -> bool:
@@ -138,19 +136,25 @@ class RedisState:
 
     async def end(self, session: str) -> None:
         await self.r.delete(
-            *(self._k(k, session) for k in ("sess", "appr", "hist", "pend", "budget"))
+            *(self._k(k, session) for k in ("sess", "appr", "hist", "pend", "start", "budget"))
         )
 
     # ---- conversation, kept here so agents hold no state -----------------
 
-    async def load(self, session: str) -> tuple[bytes, list[dict[str, Any]]]:
-        hist, pend = await self.r.mget(self._k("hist", session), self._k("pend", session))
-        return hist or b"[]", json.loads(pend) if pend else []
+    async def load(self, session: str) -> tuple[bytes, list[dict[str, Any]], int]:
+        """The history, the calls that wait for approval, and where the last turn starts."""
+        hist, pend, start = await self.r.mget(
+            *(self._k(k, session) for k in ("hist", "pend", "start"))
+        )
+        return hist or b"[]", json.loads(pend) if pend else [], int(start or 0)
 
-    async def save(self, session: str, history: bytes, pending: list[dict[str, Any]]) -> None:
+    async def save(
+        self, session: str, history: bytes, pending: list[dict[str, Any]], start: int = 0
+    ) -> None:
         async with self.r.pipeline(transaction=True) as pipe:
             pipe.set(self._k("hist", session), history, ex=self.idle_timeout)
             pipe.set(self._k("pend", session), json.dumps(pending), ex=self.idle_timeout)
+            pipe.set(self._k("start", session), start, ex=self.idle_timeout)
             await pipe.execute()
 
     def lock(self, session: str, timeout: float):

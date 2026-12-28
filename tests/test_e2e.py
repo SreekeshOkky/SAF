@@ -98,3 +98,33 @@ def test_saf_run_end_to_end(tmp_path):
     assert keys == {"sk-e2e-real-key"}
     audit = (tmp_path / "var" / "audit" / "gateway.jsonl").read_text()
     assert audit.count("llm.request") == 2 and "sk-e2e-real-key" not in audit
+
+
+def test_a_wrong_key_gives_one_line(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+
+    upstream = FastAPI()
+
+    @upstream.post("/v1/messages")
+    async def messages():
+        error = {"type": "authentication_error", "message": "invalid x-api-key"}
+        return JSONResponse({"type": "error", "error": error}, 401)
+
+    port = free_port()
+    (tmp_path / "config.yaml").write_text(
+        "agent: {model: 'anthropic:claude-sonnet-5-5'}\n"
+        f"gateway: {{upstreams: {{anthropic: {{url: 'http://127.0.0.1:{port}'}}}}}}\n"
+    )
+    with ServerThread(upstream, port=port):
+        proc = subprocess.run(
+            [sys.executable, "-m", "saf.cli", "run", "hi", "-c", "config.yaml"],
+            cwd=tmp_path,
+            env={**os.environ, "ANTHROPIC_API_KEY": "wrong"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    assert proc.returncode == 1 and "Traceback" not in proc.stderr
+    errors = [line for line in proc.stderr.splitlines() if line.startswith("error:")]
+    assert len(errors) == 1 and "401" in errors[0] and "invalid x-api-key" in errors[0]

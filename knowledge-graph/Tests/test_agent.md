@@ -10,6 +10,7 @@ tests:
   - "[[config-package]]"
   - "[[conftest]]"
   - "[[executor-package]]"
+  - "[[gateway-package]]"
   - "[[providers]]"
   - "[[runtime]]"
 ---
