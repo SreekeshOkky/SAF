@@ -587,6 +587,14 @@ class KubernetesConfig(_Strict):
     """Memory limit for each SAF pod."""
 
 
+class HistoryConfig(_Strict):
+    """Shortens the older messages of a long chat, so it keeps fitting the model."""
+
+    max_tokens: int | None = Field(default=None, ge=1000)
+    """Shorten when a request would be larger than this. Default: 80% of the model's context
+    window, or 100,000 when it is not known."""
+
+
 class SAFConfig(_Strict):
     name: str = "saf-agent"
     profile: Literal["local", "compose", "cluster"] = "local"
@@ -597,6 +605,8 @@ class SAFConfig(_Strict):
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     mcp: dict[str, McpServer] = Field(default_factory=dict)
     approvals: ApprovalsConfig = Field(default_factory=ApprovalsConfig)
+    history: HistoryConfig | None = Field(default_factory=HistoryConfig)
+    """``false`` sends every message in full, however long the chat."""
     runtime_dir: str = "./var/run"
     """Where the gateway and executor put their Unix sockets."""
     compose: ComposeConfig = Field(default_factory=ComposeConfig)
@@ -622,9 +632,9 @@ class SAFConfig(_Strict):
                 raise ValueError(f"MCP server name {name!r} is reserved")
         return v
 
-    @field_validator("sandbox", mode="before")
+    @field_validator("sandbox", "history", mode="before")
     @classmethod
-    def _sandbox_bool(cls, v: Any) -> Any:
+    def _on_or_off(cls, v: Any) -> Any:
         if v is True:
             return {}
         if v is False:

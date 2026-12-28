@@ -8,6 +8,7 @@ source:
 depends_on:
   - "[[agent-capabilities]]"
   - "[[agent-gateway-tools]]"
+  - "[[agent-history]]"
   - "[[agent-link]]"
   - "[[config-models]]"
   - "[[providers]]"
@@ -18,6 +19,7 @@ tested_by:
   - "[[test_cluster]]"
   - "[[test_files]]"
   - "[[test_harness]]"
+  - "[[test_history]]"
   - "[[test_packages]]"
   - "[[test_streaming]]"
 ---

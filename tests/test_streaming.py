@@ -219,20 +219,20 @@ def test_the_terminal_client_shows_each_part_once(tmp_path, sock_dir, monkeypatc
         client = StackClient(s.config)
         printer = Printer("agent> ")
         reply = client.turn(s.sid, "hi", printer)
-        printer.finish(reply["output"])
+        printer.finish(reply)
     assert capsys.readouterr().out == f"agent> Let me check.\nagent> {reply['output']}\n"
 
 
 def test_printer_adds_what_was_not_streamed(capsys):
     p = Printer("agent> ")
     p.event("tool", {"tool": "run_python"})
-    p.finish({"answer": 1})  # structured output has no text to stream
+    p.finish({"output": {"answer": 1}})  # structured output has no text to stream
     p.event("start", {})
     p.event("text", {"text": "bad"})
     p.event("retry", {})
     p.event("start", {})
     p.event("text", {"text": "good"})
-    p.finish("good")
+    p.finish({"output": "good"})
     out, err = capsys.readouterr()
     assert out == "agent> {'answer': 1}\nagent> bad\nagent> good\n"
     assert err == "[tool: run_python]\n[that answer was rejected; trying again]\n"

@@ -109,7 +109,7 @@ def run_once(config: SAFConfig, prompt: str, stream: bool = True) -> int:
     try:
         printer = Printer()
         reply = client.turn(session, prompt, printer if live(stream) else None)
-        printer.finish(reply["output"])
+        printer.finish(reply)
     except (httpx.HTTPError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -145,7 +145,7 @@ def chat(config: SAFConfig, stream: bool = True) -> int:
             try:
                 printer = Printer("agent> ")
                 reply = client.turn(session, prompt, printer if live(stream) else None)
-                printer.finish(reply["output"])
+                printer.finish(reply)
             except (httpx.HTTPError, RuntimeError) as e:
                 print(f"error: {e}", file=sys.stderr)
     finally:

@@ -76,7 +76,7 @@ async def _turn(
         while reply["status"] == "needs_approval":
             printer.end_line()
             reply = await turns.answer(agent, turn, ask(reply["approvals"]), emit)
-        printer.finish(reply["output"])
+        printer.finish(reply)
     finally:
         printer.end_line()  # an error can stop it in the middle of a line
         for f in store.new_since(session, before) if store else []:

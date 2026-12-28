@@ -31,6 +31,7 @@ from ..providers import (
 from ..sandbox.files import OUTPUT_FOLDER
 from . import capabilities
 from .gateway_tools import GatewayToolset
+from .history import trimming
 from .link import Link, as_link
 
 GATEWAY_HOST = "http://saf-gateway"
@@ -210,9 +211,13 @@ def build_agent(
         schema = spec.get("output_schema")
         base = StructuredDict(schema) if schema is not None else str
         extra["output_type"] = [base, DeferredToolRequests]
+    model = model or build_model(config, gateway_socket)
+    if config.history is not None:
+        # After the spec's own, so a capability there that shortens chats comes first.
+        extra["capabilities"] = trimming(config.history, model, capabilities.names_in(spec))
     return Agent.from_spec(
         spec,
-        model=model or build_model(config, gateway_socket),
+        model=model,
         tools=tools,
         toolsets=toolsets,
         capability_namespace=capabilities.namespace(),

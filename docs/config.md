@@ -201,6 +201,22 @@ data: {"status": "done", "output": "The 50th prime is 229.", "usage": {...}}
 
 An error before the first event is a plain JSON reply with its own status code. Lines that start with `:` keep the connection open; ignore them. Closing the connection does not stop the turn: it runs to its end and stays in the session.
 
+## `history`
+
+Every model call carries the whole chat, so a long session would end with the model refusing it. On by default, SAF shortens the older half of the chat when a request would pass `max_tokens`, and also when the model refuses a request as too long. No model is asked, so it costs nothing.
+
+- The recent messages, and the question the agent is working on, stay whole.
+- Older messages become one line each: the first 300 characters of what you or the agent wrote, or the name of the tool it used. What tools returned is left out. When there are too many lines, the agent's go before yours.
+- The agent can no longer see the rest, so tell it again about details from early in a long chat. The reply carries `"shortened": true` in the API, and `saf chat` prints a note.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `max_tokens` | 80% of the model's context window, or 100,000 when it is not known | Shorten when a request would be larger than this. At least 1,000. |
+
+`history: false` always sends every message in full.
+
+For summaries written by a model, add a capability from `pydantic-ai-harness` such as `SummarizingCompaction` under `agent.capabilities`. It is asked first, and SAF shortens only if it does nothing. A `CompactionThreshold` there replaces `max_tokens`.
+
 ## `gateway`
 
 | Key | Default | Meaning |

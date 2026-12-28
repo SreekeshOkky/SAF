@@ -317,6 +317,7 @@ curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>
 ["mcp.<name>.timeout","60s","Per-request timeout."],
 ["approvals.ask","github_comment, github_create_issue, registry_save","Tool names or patterns that need a person's yes. Setting it replaces the default list, so repeat the entries you want to keep."],
 ["approvals.timeout","1h","Pending approvals expire after this long. Write it in seconds or minutes, such as 60m."],
+["history.max_tokens","80% of the model's window","When a request would be larger, the older half of the chat is shortened to one line per message. 100,000 when the window is not known. history: false turns it off."],
 ["gateway.port","8080","Client API port on the host. Cluster gateway n uses port + n - 1."],
 ["gateway.bind","127.0.0.1","Host address the client API is published on. Set client_token before changing it."],
 ["gateway.client_token","none; generated in cluster","Secret reference. Clients must then send it as a bearer token. Without one, compose answers only on localhost or an IP address and refuses other web sites."],

@@ -27,6 +27,7 @@ from pydantic_ai.messages import (
 from pydantic_core import to_jsonable_python
 
 from ..streaming import Emit
+from .history import moved
 
 
 class TurnStateError(ValueError):
@@ -76,15 +77,20 @@ def _finish(turn: Turn, result: Any) -> dict[str, Any]:
         turn.roll_back()
         raise TurnStateError("a tool waits for an outside answer, which SAF does not support")
     turn.history = result.all_messages()
+    turn.start = moved(turn.start, result.compactions)
+    more: dict[str, Any] = {"usage": _usage(result)}
+    if result.compactions:
+        # So a person knows why the agent no longer has the details of older messages.
+        more["shortened"] = True
     if isinstance(output, DeferredToolRequests):
         turn.asked = time.monotonic()
         turn.pending = [
             {"id": call.tool_call_id, "tool": call.tool_name, "args": call.args_as_dict()}
             for call in output.approvals
         ]
-        return {"status": "needs_approval", "approvals": turn.pending, "usage": _usage(result)}
+        return {"status": "needs_approval", "approvals": turn.pending, **more}
     turn.pending = []
-    return {"status": "done", "output": to_jsonable_python(output), "usage": _usage(result)}
+    return {"status": "done", "output": to_jsonable_python(output), **more}
 
 
 def _stream_to(emit: Emit | None) -> EventStreamHandler[Any] | None:
