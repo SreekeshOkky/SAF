@@ -246,6 +246,22 @@ def test_files_reach_the_client_but_links_planted_by_the_executor_do_not(stack):
         stack.http.delete(f"/v1/sessions/{sid}")
 
 
+def test_replies_can_be_streamed(stack):
+    sid = stack.http.post("/v1/sessions").json()["session_id"]
+    with stack.http.stream(
+        "POST",
+        f"/v1/sessions/{sid}/messages",
+        json={"prompt": "RUN:\nprint(6 * 7)"},
+        headers={"accept": "text/event-stream"},
+    ) as r:
+        text = r.read().decode()
+    kinds = [line[7:] for line in text.splitlines() if line.startswith("event: ")]
+    assert kinds == ["tool", "start", "text", "done"], text
+    assert "42" in text.split("event: done")[1]
+    usage = stack.http.get(f"/v1/sessions/{sid}/usage").json()
+    assert usage["session_requests"] == 2 and usage["session_tokens"] == 30  # streams count too
+
+
 def test_sandbox_has_no_network(stack):
     out = stack.sandbox(
         """

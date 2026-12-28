@@ -19,6 +19,7 @@ tested_by:
   - "[[test_packages]]"
   - "[[test_registry_graph]]"
   - "[[test_sandbox]]"
+  - "[[test_streaming]]"
 ---
 
 Every block of `config.yaml` as a Pydantic model. Unknown keys are errors, so a typo cannot silently switch a protection off. The `agent:` block is the exception: it is a native Pydantic AI spec and is kept as a plain dictionary.

@@ -22,6 +22,7 @@ from ..agent import turns
 from ..agent.builder import CURRENT_SESSION, build_agent
 from ..agent.link import NODE_TOKEN_HEADER, Link
 from ..config.models import SAFConfig
+from ..streaming import Emit, respond
 
 
 class TurnRequest(BaseModel):
@@ -56,7 +57,10 @@ def create_agent_node(
         return {"ok": True, "model": config.model_name}
 
     @app.post("/turn")
-    async def turn(body: TurnRequest):
+    async def turn(body: TurnRequest, request: Request):
+        return await respond(request, lambda emit: run(body, emit))
+
+    async def run(body: TurnRequest, emit: Emit | None):
         if (body.prompt is None) == (body.decisions is None):
             return JSONResponse({"error": "send a prompt or decisions"}, 400)
         try:
@@ -69,9 +73,9 @@ def create_agent_node(
             t.roll_back()
         try:
             if body.prompt is not None:
-                reply = await turns.send(agent, t, body.prompt)
+                reply = await turns.send(agent, t, body.prompt, emit=emit)
             else:
-                reply = await turns.answer(agent, t, body.decisions or {})
+                reply = await turns.answer(agent, t, body.decisions or {}, emit)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, 409)
         except ModelHTTPError as e:

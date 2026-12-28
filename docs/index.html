@@ -212,6 +212,7 @@ curl -X POST $API/sessions/ID/messages -H "$AUTH" \
   -d '{"prompt": "What is the 50th prime?"}'
 curl -X POST $API/sessions/ID/approvals -H "$AUTH" \
   -d '{"decisions": {"CALL_ID": true}}'
+# add -N -H "Accept: text/event-stream" to get the reply as it is written
 curl $API/sessions/ID/files -H "$AUTH"
 curl $API/sessions/ID/usage -H "$AUTH"
 curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>

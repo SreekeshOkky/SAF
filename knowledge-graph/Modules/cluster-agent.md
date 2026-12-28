@@ -10,6 +10,7 @@ depends_on:
   - "[[agent-link]]"
   - "[[agent-turns]]"
   - "[[config-models]]"
+  - "[[streaming]]"
 tested_by:
   - "[[test_cluster]]"
 ---

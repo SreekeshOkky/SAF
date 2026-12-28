@@ -96,7 +96,7 @@ uv run saf down config.yaml
 - Sandboxes must use gVisor unless you set `sandbox.allow_runc: true`. They use Docker's default seccomp profile with process tracing, namespace creation, `bpf`, `io_uring` and keyring calls removed.
 - **Egress allowlist.** `gateway.egress.allow` lets agent-side tools (such as a web fetch capability) reach the listed hosts through a CONNECT proxy in the gateway; private and metadata addresses are refused. Sandboxes never get a network.
 - **Budgets.** `gateway.budgets` caps model calls and tokens per session and in total. The gateway counts tokens from the provider's own responses, and estimates them when a reply has no count.
-- **Client API.** The gateway listens on `127.0.0.1:8080` by default (`gateway.port`, `gateway.bind`). Set `gateway.client_token: {env: SAF_CLIENT_TOKEN}` to require a bearer token. Without one, the API answers only on `localhost` or an IP address and refuses requests from web pages on other sites.
+- **Client API.** The gateway listens on `127.0.0.1:8080` by default (`gateway.port`, `gateway.bind`). Set `gateway.client_token: {env: SAF_CLIENT_TOKEN}` to require a bearer token. Without one, the API answers only on `localhost` or an IP address and refuses requests from web pages on other sites. Send `Accept: text/event-stream` to get a reply [while it is written](docs/config.md#streamed-replies).
 
 The stack needs Docker with Compose v2 and, unless you allow runc, [gVisor](https://gvisor.dev/docs/user_guide/install/). `saf up` writes the generated files to `.saf/` next to your config. Keys that come from environment variables are written to `.saf/secrets/` (mode 0600) for Docker to mount, and `saf down` deletes them.
 

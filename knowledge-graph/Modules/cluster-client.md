@@ -11,6 +11,7 @@ depends_on:
   - "[[cluster-store]]"
   - "[[gateway-client]]"
   - "[[outputs]]"
+  - "[[streaming]]"
 tested_by:
   - "[[test_cluster]]"
 ---

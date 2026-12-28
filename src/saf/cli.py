@@ -217,23 +217,31 @@ def _run_local(path: Path, *agent_args: str) -> None:
 def run(
     prompt: str = typer.Argument(..., help="The prompt to send."),
     config: Path = typer.Option(Path(DEFAULT_CONFIG), "--config", "-c"),
+    stream: bool = typer.Option(True, help="Show the reply while it is written."),
 ):
     """Send one prompt and print the answer."""
     if _profile(config) in ("compose", "cluster"):
         from .remote import run_once
 
-        raise typer.Exit(run_once(_load_client(config), prompt))
-    _run_local(config, "--prompt", prompt)
+        raise typer.Exit(run_once(_load_client(config), prompt, stream))
+    _run_local(config, "--prompt", prompt, *_stream_flag(stream))
 
 
 @app.command()
-def chat(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
+def chat(
+    path: Path = typer.Argument(Path(DEFAULT_CONFIG)),
+    stream: bool = typer.Option(True, help="Show the reply while it is written."),
+):
     """Chat with the agent in the terminal."""
     if _profile(path) in ("compose", "cluster"):
         from .remote import chat as remote_chat
 
-        raise typer.Exit(remote_chat(_load_client(path)))
-    _run_local(path)
+        raise typer.Exit(remote_chat(_load_client(path), stream))
+    _run_local(path, *_stream_flag(stream))
+
+
+def _stream_flag(stream: bool) -> list[str]:
+    return [] if stream else ["--no-stream"]
 
 
 def _load_client(path: Path):
@@ -439,6 +447,7 @@ def agent_worker(
     gateway_socket: Path = typer.Option(...),
     executor_socket: Path | None = typer.Option(None),
     prompt: str | None = typer.Option(None),
+    stream: bool = typer.Option(True),
 ):
     from .agent.session import chat_loop, one_shot
     from .agent.turns import explain
@@ -446,9 +455,9 @@ def agent_worker(
     config = _load(path, check_credentials=False)  # the agent has no keys, by design
     try:
         if prompt is not None:
-            asyncio.run(one_shot(config, gateway_socket, executor_socket, prompt))
+            asyncio.run(one_shot(config, gateway_socket, executor_socket, prompt, stream))
         else:
-            asyncio.run(chat_loop(config, gateway_socket, executor_socket))
+            asyncio.run(chat_loop(config, gateway_socket, executor_socket, stream))
     except Exception as e:
         if os.environ.get("SAF_DEBUG"):
             raise
