@@ -129,6 +129,8 @@ class KubernetesBackend:
     ):
         if config.mounts:
             raise SandboxUnavailable("sandbox.mounts are not supported on Kubernetes")
+        if config.packages:
+            raise SandboxUnavailable("sandbox.packages is not supported on Kubernetes")
         self.config = config
         self.namespace = namespace
         self.runtime_class = runtime_class

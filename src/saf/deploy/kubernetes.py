@@ -403,6 +403,11 @@ def render_kubernetes(
         )
     if config.sandbox is not None and config.sandbox.mounts:
         raise ValueError("sandbox.mounts are not supported on Kubernetes")
+    if config.sandbox is not None and config.sandbox.packages:
+        raise ValueError(
+            "sandbox.packages is built on this machine, where your cluster can't pull it. Build "
+            "an image with those packages, push it, and set sandbox.image (see docs/cluster.md)"
+        )
     if config.tools.registry is not None and config.tools.registry.url is None:
         raise ValueError("on Kubernetes, set tools.registry.url to your Postgres with pgvector")
     if config.tools.graph is not None and config.tools.graph.url is None:

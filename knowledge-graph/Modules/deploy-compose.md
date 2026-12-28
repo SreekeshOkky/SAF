@@ -10,6 +10,7 @@ depends_on:
   - "[[deploy-cluster]]"
   - "[[deploy-data]]"
   - "[[saf-package]]"
+  - "[[sandbox-image]]"
   - "[[sandbox-spec]]"
 tested_by:
   - "[[test_compose]]"

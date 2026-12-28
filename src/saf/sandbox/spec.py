@@ -93,7 +93,7 @@ def create_body(
     memory = docker_bytes(lim.memory)
     binds = [f"{script_dir}:/sandbox:ro"] + [f"{m.host_path}:{m.dst}:ro" for m in mounts]
     return {
-        "Image": config.image,
+        "Image": config.run_image,
         "Cmd": sandbox_command(config),
         "User": config.user,
         "WorkingDir": "/tmp",

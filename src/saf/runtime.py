@@ -28,6 +28,7 @@ import httpx
 
 from .config.models import SAFConfig
 from .providers import KNOWN_UPSTREAMS
+from .sandbox.image import ensure_image
 
 _BASE_ENV_ALLOW = (
     "PATH",
@@ -157,6 +158,7 @@ def local_stack(config: SAFConfig, config_path: Path) -> Iterator[LocalStack]:
     processes: list[subprocess.Popen] = []
     lock = _lock_runtime(runtime)
     try:
+        ensure_image(config)  # here, not in the executor, so you see pip's output
         # Sockets left by a session that crashed; no live session holds the lock.
         for sock in (gateway_socket, runtime / "executor.sock"):
             if sock is not None and sock.exists():

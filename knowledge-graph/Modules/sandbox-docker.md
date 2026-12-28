@@ -12,6 +12,7 @@ depends_on:
 tested_by:
   - "[[test_compose]]"
   - "[[test_kubernetes]]"
+  - "[[test_packages]]"
   - "[[test_sandbox]]"
 ---
 

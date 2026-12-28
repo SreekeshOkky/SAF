@@ -54,7 +54,7 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         stager.reset()
         audit.write(
-            "docker-proxy.start", image=policy.sandbox.image, runtimes=sorted(policy.runtimes)
+            "docker-proxy.start", image=policy.sandbox.run_image, runtimes=sorted(policy.runtimes)
         )
         yield
         await client.aclose()

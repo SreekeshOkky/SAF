@@ -9,7 +9,8 @@ depends_on:
   - "[[audit]]"
   - "[[config-models]]"
   - "[[sandbox-package]]"
-tested_by: []
+tested_by:
+  - "[[test_packages]]"
 ---
 
 The only process that asks for sandboxes. For each job it writes the code and copies of the configured mounts into a fresh folder, makes them readable for the sandbox's unprivileged user, runs the backend and removes the folder. The audit record holds the code's hash and the output sizes, not the code or the output. A sandbox that cannot start is recorded as `job.failed` with the reason; the agent is told only that it failed.

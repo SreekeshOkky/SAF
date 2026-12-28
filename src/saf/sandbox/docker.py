@@ -23,6 +23,13 @@ class SandboxUnavailable(RuntimeError):
     pass
 
 
+# Never pulled: a registry could hold someone else's image under the same name.
+MISSING_PACKAGES_IMAGE = (
+    "the sandbox image with sandbox.packages is missing; "
+    "`saf up`, `saf run` and `saf chat` build it"
+)
+
+
 async def _capture(*argv: str) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
@@ -81,7 +88,9 @@ class DockerBackend:
         os.chmod(path, 0o644)
         self._seccomp_path = path
 
-        code, _ = await _capture(self.docker, "image", "inspect", self.config.image)
+        code, _ = await _capture(self.docker, "image", "inspect", self.config.run_image)
+        if code != 0 and self.config.packages:
+            raise SandboxUnavailable(MISSING_PACKAGES_IMAGE)
         if code != 0:
             code, out = await _capture(self.docker, "pull", "--quiet", self.config.image)
             if code != 0:
@@ -137,7 +146,7 @@ class DockerBackend:
         # coreutils `timeout` enforces the limit on the code itself (exit 124);
         # the outer timeout in run() also covers container start-up.
         argv += [
-            c.image,
+            c.run_image,
             "timeout",
             "-k",
             "2",
@@ -174,7 +183,7 @@ class DockerBackend:
         return {
             "backend": self.name,
             "runtime": self.runtime,
-            "image": self.config.image,
+            "image": self.config.run_image,
             "network": "none",
             "memory": self.config.limits.memory,
             "pids": self.config.limits.pids,

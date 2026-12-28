@@ -125,12 +125,17 @@ def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
     sandbox = config.sandbox
     assert sandbox is not None and config.tools.run_python is not None
     lim = sandbox.limits
+    installed = (
+        f"Installed besides the standard library: {', '.join(sandbox.packages)}."
+        if sandbox.packages
+        else "Only the standard library is guaranteed to be installed."
+    )
     lines = [
         "Run a Python 3 program in an isolated sandbox and return its exit code and output.",
         "Print every result you need; only stdout and stderr come back.",
         f"The sandbox has no network, {lim.memory} of memory, a {lim.timeout:g} second time limit, "
-        "and a writable /tmp that is wiped after the run. Only the standard library is "
-        "guaranteed to be installed. Nothing persists between runs.",
+        f"and a writable /tmp that is wiped after the run. {installed} "
+        "Nothing persists between runs.",
     ]
     if sandbox.mounts:
         lines.append("Read-only input files: " + ", ".join(m.dst for m in sandbox.mounts) + ".")

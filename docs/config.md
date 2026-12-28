@@ -41,7 +41,8 @@ Provider aliases such as `google-gla` or `openai-chat` are read as their provide
 | `backend` | `docker` | `docker`: one hardened container per run. `subprocess`: bubblewrap on Linux. |
 | `runtime` | `auto` | `auto` uses gVisor (`runsc`) when Docker has it, else `runc`. `runsc` fails if gVisor is missing. |
 | `allow_runc` | `false` | Allow `runc` outside the `local` profile. |
-| `image` | `python:3.12-slim` | Image for the docker backend. It needs `python` and coreutils `timeout`. |
+| `image` | `python:3.12-slim` | Image for the docker backend. It needs `python` and coreutils `timeout`. With `packages`, also `pip`. |
+| `packages` | `[]` | Python packages the code may import, such as `pandas` or `numpy==2.2.*`. See below. |
 | `network` | `none` | Always `none`. |
 | `user` | `65534:65534` | User the code runs as inside the container. |
 | `limits.memory` | `256m` | Memory, with swap disabled. |
@@ -53,6 +54,22 @@ Provider aliases such as `google-gla` or `openai-chat` are read as their provide
 | `mounts` | `[]` | `{src, dst}` pairs, always read-only. `src` is relative to the config file and must exist. |
 | `scrub` | `true` | Copy mounts without credential files (`.env`, `.envrc`, `*.pem`, `credentials`, ...), credential folders (`.aws`, `.ssh`, `.config/gcloud`, `.config/gh`, ...) and symlinks, matching names case-insensitively. A mount that is itself inside a credential folder is refused. With `false`, `src` is bind-mounted as is and must be readable by `user`. |
 | `allow_unsandboxed` | `false` | Let the subprocess backend run without bubblewrap. Tests only. |
+
+### `sandbox.packages`
+
+```yaml
+sandbox:
+  packages: [pandas, matplotlib==3.10.*]
+  limits: {memory: 512m}
+```
+
+Sandboxes have no network, so they can't install anything themselves. `saf up`, `saf run` and `saf chat` install the packages once, on top of `image`, into a local image named `saf-sandbox:<hash>`. A later start reuses it until `image` or `packages` changes. The model is told which packages it has.
+
+- Entries are names with an optional version, from PyPI. URLs, paths and pip options are refused.
+- Only wheels are installed, so installing runs no code from a package. A package without a wheel for the image's Python fails the build.
+- A package without a version gets the newest one at build time and stays there. Pin versions if you need the same ones everywhere. To get newer ones, delete the image with `docker rmi` and start again.
+- Behind a TLS-inspecting proxy, set `compose.build_ca` or `SAF_BUILD_CA_CERT`; this build uses it too.
+- It needs the docker backend. `saf k8s` refuses it; see [cluster.md](cluster.md#on-kubernetes-saf-k8s).
 
 ## `tools`
 

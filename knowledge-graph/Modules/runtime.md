@@ -8,6 +8,7 @@ source:
 depends_on:
   - "[[config-models]]"
   - "[[providers]]"
+  - "[[sandbox-image]]"
 tested_by:
   - "[[test_agent]]"
 ---

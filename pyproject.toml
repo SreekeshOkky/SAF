@@ -23,6 +23,7 @@ dependencies = [
     "pyyaml>=6.0",
     "typer>=0.12",
     "redis>=5.0",
+    "packaging>=23",
 ]
 
 [project.optional-dependencies]

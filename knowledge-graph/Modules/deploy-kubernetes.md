@@ -12,6 +12,7 @@ depends_on:
   - "[[sandbox-spec]]"
 tested_by:
   - "[[test_kubernetes]]"
+  - "[[test_packages]]"
   - "[[test_registry_graph]]"
 ---
 

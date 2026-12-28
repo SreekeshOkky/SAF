@@ -136,6 +136,7 @@ def stack(tmp_path_factory):
             agent:
               model: anthropic:claude-sonnet-5-5
             sandbox:
+              packages: [six==1.17.0]
               limits: {{memory: 128m, pids: 64, tmp: 8m, timeout: 8, output: 4096}}
             gateway:
               port: {port}
@@ -195,6 +196,11 @@ def test_sandbox_runs_under_gvisor_with_the_stack(stack):
         """,
     )
     assert health.stdout.strip() == "runsc", health.stderr
+
+
+def test_sandbox_has_the_configured_packages(stack):
+    out = stack.sandbox("import six; print('six', six.__version__)")
+    assert "six 1.17.0" in out
 
 
 def test_sandbox_has_no_network(stack):

@@ -17,6 +17,7 @@ tested_by:
   - "[[test_config]]"
   - "[[test_gateway]]"
   - "[[test_harness]]"
+  - "[[test_packages]]"
   - "[[test_registry_graph]]"
 ---
 

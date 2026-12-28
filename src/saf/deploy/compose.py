@@ -26,6 +26,7 @@ import yaml
 
 from .. import __version__
 from ..config.models import SAFConfig
+from ..sandbox.image import build_ca
 from ..sandbox.spec import seccomp_profile
 from .data import DB_ONLY, add_data_services
 
@@ -229,10 +230,10 @@ def _add_build(config: SAFConfig, compose: dict[str, Any], out: Path) -> None:
             "context": str(out),
             "dockerfile_inline": DOCKERFILE_FROM_PYPI.format(version=__version__),
         }
-    ca = config.compose.build_ca or os.environ.get("SAF_BUILD_CA_CERT")
-    if ca:
+    ca = build_ca(config)
+    if ca is not None:
         build["secrets"] = ["build_ca"]
-        compose.setdefault("secrets", {})["build_ca"] = {"file": str(config.resolve_path(ca))}
+        compose.setdefault("secrets", {})["build_ca"] = {"file": str(ca)}
     services[first]["build"] = build
     # `saf up` builds the image first; the other services use it as is.
     for name, service in services.items():
