@@ -56,6 +56,9 @@ dev = [
     "opentelemetry-exporter-otlp-proto-common>=1.30",
 ]
 
+# Locked with the rest, so the image build uses a known version (scripts/image_lock.py).
+image-build = ["hatchling"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

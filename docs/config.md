@@ -285,7 +285,7 @@ Settings for `saf up`. All optional.
 | --- | --- | --- |
 | `project` | `saf-<name>` | Docker Compose project name. |
 | `image` | `saf-agent:local` | Image for the SAF services. |
-| `build` | `true` | Build `image` from this SAF checkout (or from PyPI when installed as a package). Set `false` to use a published image. |
+| `build` | `true` | Build `image` from this SAF checkout (or from PyPI when installed as a package). Every Python package in it has the exact version and hash from `uv.lock`; only the `python:3.12-slim` base moves on, with its security fixes. Set `false` to use a published image. |
 | `build_ca` | none | A CA certificate file to trust during the build, for networks behind a TLS-inspecting proxy. `SAF_BUILD_CA_CERT` does the same. |
 | `memory` | `512m` | Memory limit for each SAF service container. |
 | `pids` | `256` | Process limit for each SAF service container. |

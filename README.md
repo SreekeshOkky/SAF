@@ -294,6 +294,8 @@ uv run pytest -q        # sandbox tests skip if Docker or bubblewrap are missing
 uvx ruff check src tests
 ```
 
+After a change to `uv.lock`, run `uv run scripts/image_lock.py`: the SAF image is built from the lists it writes.
+
 `tests/test_stack.py` brings up a real stack with `saf up` and runs escape tests from inside it: code in a sandbox, a compromised agent container and a compromised executor container each try to get past the next boundary. It needs Docker with gVisor and is skipped otherwise. Behind a TLS-inspecting proxy, set `SAF_BUILD_CA_CERT` to its CA file so the image build can install packages.
 
 `tests/test_cluster_stack.py` does the same for the cluster profile and also stops gateways and kills executors mid-job. `tests/test_cluster.py` needs `redis-server`. `tests/test_kubernetes.py` applies the manifests to a real Kubernetes API server when `SAF_K8S_ASSETS` points at the [envtest](https://github.com/kubernetes-sigs/controller-runtime/tree/main/tools/setup-envtest) binaries.
