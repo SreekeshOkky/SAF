@@ -353,6 +353,10 @@ def _resolved_config(raw: dict[str, Any], config: SAFConfig) -> dict[str, Any]:
         tools["registry"]["url"] = {"file": "/run/saf/gateway/registry-url"}
     if config.tools.graph is not None:
         tools["graph"]["auth"] = {"file": "/run/saf/gateway/graph-auth"}
+    if config.tracing is not None:
+        resolved["tracing"]["headers"] = {
+            h: {"file": f"/run/saf/gateway/trace-{h}"} for h in config.tracing.headers
+        }
     resolved["bus"] = {
         "url": {"file": "/run/saf/gateway/bus-url"},
         "prefix": config.bus.prefix,
@@ -604,6 +608,7 @@ def render_kubernetes(
     for key, ref in (
         ("registry-url", config.tools.registry.url if config.tools.registry else None),
         ("graph-auth", config.tools.graph.auth if config.tools.graph else None),
+        *((f"trace-{h}", r) for h, r in (config.tracing.headers if config.tracing else {}).items()),
     ):
         if ref is None:
             continue

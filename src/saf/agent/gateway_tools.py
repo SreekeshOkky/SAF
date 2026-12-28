@@ -21,6 +21,7 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
 
 from ..providers import SESSION_HEADER, TOOL_CALL_HEADER
+from ..tracing import trace_headers
 from .link import Link
 
 LIST_FOR = 5.0  # seconds a tool list is used before asking the gateway again
@@ -74,7 +75,11 @@ class GatewayToolset(AbstractToolset[Any]):
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
     ) -> Any:
-        headers = {SESSION_HEADER: self.session.get(), TOOL_CALL_HEADER: ctx.tool_call_id or ""}
+        headers = {
+            **trace_headers(),
+            SESSION_HEADER: self.session.get(),
+            TOOL_CALL_HEADER: ctx.tool_call_id or "",
+        }
         async with self._client() as client:
             r = await client.post(f"/tools/{name}", json={"args": tool_args}, headers=headers)
         try:

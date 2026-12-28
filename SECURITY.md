@@ -88,6 +88,10 @@ Docker's default `runc` shares the host kernel with the sandbox, so a kernel exp
 
 The terminal prompt in `saf chat` and `saf run` runs in the agent process, which runs as you. It protects against the model, not against a compromised agent process. Use the `compose` profile when that matters.
 
+## Traces
+
+With [`tracing`](docs/config.md#tracing), the collector gets each session's model calls, tool names, tokens and timings, and with `content: true` the prompts, answers and tool data as well. Spans named `saf-agent` come from the agent and are only as reliable as it is; `saf-gateway` spans and the audit log are the gateway's own.
+
 ## The lethal trifecta
 
 An agent that can read private data, reads content someone else wrote, and can send data out can be steered by that content into leaking the data ([Simon Willison](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)). `saf validate` (and every other command that loads the config) warns when a config gives one agent all three:

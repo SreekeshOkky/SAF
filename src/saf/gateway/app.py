@@ -33,6 +33,7 @@ from ..providers import (
     Upstream,
     canonical_provider,
 )
+from ..tracing import MAX_BYTES, TRACES_PATH, GatewayTracing, TraceContext
 from .github import ToolError
 from .tools import GatewayTools, SessionState, ToolUnavailable, args_digest
 from .usage import Budget, UsageMeter
@@ -64,6 +65,9 @@ _DROP_REQUEST_HEADERS = {
     SESSION_HEADER,
     TOOL_CALL_HEADER,
     "x-saf-node-token",
+    "traceparent",
+    "tracestate",
+    "baggage",
     *AUTH_HEADERS,
 }
 _DROP_RESPONSE_HEADERS = {
@@ -111,10 +115,11 @@ def create_app(
     budget: Budget | Any | None = None,
     bus: Any | None = None,
     node_token: str | None = None,
+    trace_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the gateway app.
 
-    ``keys``, ``transport`` and ``tools`` exist for tests; in normal use the keys
+    ``keys``, the transports and ``tools`` exist for tests; in normal use the keys
     come from the config's secret references and requests go to the real upstreams.
     ``state`` is shared with the client API in the ``compose`` profile.
 
@@ -127,6 +132,10 @@ def create_app(
     tools = tools or GatewayTools(config, keys)
     upstreams: dict[str, Upstream] = config.upstreams()
     audit = AuditLog(config.gateway.audit, "gateway", base=config.base_dir)
+    tracing = GatewayTracing(config, trace_transport) if config.tracing is not None else None
+    if tracing is not None:
+        audit.on_write = tracing.event
+        tracing.on_error = audit.write
     client = httpx.AsyncClient(
         transport=transport,
         timeout=httpx.Timeout(config.gateway.timeout, connect=10.0),
@@ -149,6 +158,8 @@ def create_app(
         yield
         await client.aclose()
         await tools.aclose()
+        if tracing is not None:
+            await anyio.to_thread.run_sync(tracing.close)
 
     app = FastAPI(
         title="SAF gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
@@ -156,6 +167,7 @@ def create_app(
     app.state.audit = audit
     budget = budget or Budget(config.gateway.budgets)
     app.state.budget = budget
+    app.state.tracing = tracing
 
     if node_token is not None:
 
@@ -171,6 +183,20 @@ def create_app(
 
     app.state.sessions = state
     app.state.tools = tools
+
+    if tracing is not None:
+        app.add_middleware(TraceContext)
+
+        @app.post(TRACES_PATH)
+        async def agent_spans(request: Request):
+            """The agent's own spans, on their way to the collector."""
+            body = b""
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_BYTES:
+                    return JSONResponse({"error": "too many spans"}, 413)
+            status, error = await anyio.to_thread.run_sync(tracing.relay, body)
+            return JSONResponse({"error": error} if error else {}, status)
 
     @app.get("/health")
     async def health() -> dict[str, object]:

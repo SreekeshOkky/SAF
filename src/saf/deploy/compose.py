@@ -160,6 +160,18 @@ def resolve_config(
         )
         secrets["saf_client_token"] = {"file": source}
         gateway["client_token"] = {"file": "/run/secrets/saf_client_token"}
+    if config.tracing is not None and config.tracing.headers:
+        headers = {}
+        for header, ref in config.tracing.headers.items():
+            name = _secret_name(f"trace_{header}")
+            source = (
+                _write_secret(secrets_dir, name, ref.resolve())
+                if ref.env
+                else str(config.resolve_path(ref.file))
+            )
+            secrets[name] = {"file": source}
+            headers[header] = {"file": f"/run/secrets/{name}"}
+        resolved["tracing"]["headers"] = headers
     gateway["audit"] = {**(gateway.get("audit") or {}), "path": AUDIT_PATH}
 
     sandbox = resolved.get("sandbox")
@@ -258,6 +270,18 @@ def _add_build(config: SAFConfig, compose: dict[str, Any], out: Path) -> None:
     for name, service in services.items():
         if name != first and service.get("image") == config.compose.image:
             service["pull_policy"] = "never"
+
+
+def _limit_logs(config: SAFConfig, compose: dict[str, Any]) -> None:
+    """Docker keeps everything a container prints unless it is told not to."""
+    logs = config.compose.logs
+    if logs is None:
+        return
+    for service in compose["services"].values():
+        service["logging"] = {
+            "driver": "json-file",
+            "options": {"max-size": str(logs.max_size), "max-file": str(logs.max_files)},
+        }
 
 
 def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) -> Rendered:
@@ -450,6 +474,7 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
         compose["secrets"] = secrets
 
     _add_build(config, compose, out)
+    _limit_logs(config, compose)
 
     compose_file = out / "compose.yaml"
     compose_file.write_text(

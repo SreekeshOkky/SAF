@@ -9,6 +9,7 @@ depends_on: []
 tested_by:
   - "[[test_agent]]"
   - "[[test_gateway]]"
+  - "[[test_tracing]]"
 ---
 
 The table of upstreams behind [[Key Injection]]. `INFERENCE_PATHS` limits the key to inference and token counting; widening it lets a compromised agent use account endpoints with your key. `allows` also refuses `%`, backslashes and dot segments, so an encoded path cannot slip past the patterns.

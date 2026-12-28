@@ -9,6 +9,8 @@ Redis credentials.
 from __future__ import annotations
 
 import hmac
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -23,6 +25,7 @@ from ..agent.builder import CURRENT_SESSION, build_agent
 from ..agent.link import NODE_TOKEN_HEADER, Link
 from ..config.models import SAFConfig
 from ..streaming import Emit, respond
+from ..tracing import TraceContext, close_agent
 
 
 class TurnRequest(BaseModel):
@@ -41,7 +44,13 @@ def create_agent_node(
     config: SAFConfig, gateway: Link, node_token: str, agent: Agent[Any, Any] | None = None
 ) -> FastAPI:
     agent = agent or build_agent(config, gateway, gateway if config.run_python_enabled else None)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        close_agent()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
     @app.middleware("http")
     async def check_node(request: Request, call_next):
@@ -51,6 +60,9 @@ def create_agent_node(
         ):
             return JSONResponse({"error": "missing or wrong node token"}, 401)
         return await call_next(request)
+
+    if config.tracing is not None:
+        app.add_middleware(TraceContext)
 
     @app.get("/health")
     async def health() -> dict[str, object]:

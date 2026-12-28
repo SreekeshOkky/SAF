@@ -20,6 +20,7 @@ import pytest
 
 from .conftest import ServerThread, free_port
 from .fake_anthropic import create_fake_anthropic
+from .fake_collector import Collector
 from .test_stack import KEY, TOKEN, _runsc_available, _saf
 
 pytestmark = [
@@ -86,8 +87,9 @@ def cluster(tmp_path_factory):
 
     root = tmp_path_factory.mktemp("cluster")
     upstream = free_port()
+    otel_port = free_port()
     port = free_port()
-    while port + 1 == upstream:
+    while port + 1 in (upstream, otel_port):
         port = free_port()
     project = f"saf-ctest-{os.getpid()}"
     (root / "config.yaml").write_text(
@@ -100,6 +102,9 @@ def cluster(tmp_path_factory):
             sandbox:
               files: true
               limits: {{memory: 128m, pids: 64, tmp: 8m, timeout: 8, output: 4096}}
+            tracing:
+              endpoint: "http://host.docker.internal:{otel_port}"
+              headers: {{x-otel-key: {{env: SAF_OTEL_TOKEN}}}}
             gateway:
               port: {port}
               client_token: {{env: SAF_CLIENT_TOKEN}}
@@ -117,7 +122,11 @@ def cluster(tmp_path_factory):
         )
     )
     fake = create_fake_anthropic()
-    with ServerThread(fake, host="0.0.0.0", port=upstream):
+    collector = Collector()
+    with (
+        ServerThread(collector.app, host="0.0.0.0", port=otel_port),
+        ServerThread(fake, host="0.0.0.0", port=upstream),
+    ):
         up = _saf("up", "config.yaml", cwd=root)
         if up.returncode != 0:
             logs = _saf("logs", "config.yaml", cwd=root)
@@ -126,7 +135,9 @@ def cluster(tmp_path_factory):
                 up.stderr[-2000:] + "\n--- saf logs ---\n" + (logs.stdout + logs.stderr)[-4000:]
             )
         try:
-            yield Cluster(root, port, project)
+            c = Cluster(root, port, project)
+            c.collector = collector
+            yield c
         finally:
             _saf("down", "config.yaml", cwd=root, timeout=300)
     assert not (root / ".saf/secrets").exists()
@@ -149,6 +160,15 @@ def _token(cluster: Cluster) -> str:
 
 
 # ---- the cluster works --------------------------------------------------------
+
+
+def test_one_trace_across_the_nodes(cluster):
+    cluster.sandbox("print('traced')")
+    spans = cluster.collector.wait("saf turn", "gateway job.done", "invoke_agent agent")
+    job = next(x for x in spans if x.name == "gateway job.done")
+    ours = [x for x in spans if x.trace == job.trace]
+    assert {x.service for x in ours} == {"saf-gateway", "saf-agent"}
+    assert sum(x.name == "saf turn" for x in ours) == 1
 
 
 def test_a_session_moves_between_gateways_and_runs_under_gvisor(cluster):

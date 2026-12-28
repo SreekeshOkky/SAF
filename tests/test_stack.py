@@ -23,6 +23,7 @@ import pytest
 
 from .conftest import ServerThread, docker_available, free_port
 from .fake_anthropic import create_fake_anthropic
+from .fake_collector import Collector
 
 
 def _runsc_available() -> bool:
@@ -44,6 +45,7 @@ KEY = "sk-stack-test-upstream-key"
 
 
 MCP_TOKEN = "stack-test-mcp-token"
+OTEL_TOKEN = "stack-test-otel-token"
 SENT: list[str] = []
 
 
@@ -74,6 +76,7 @@ def _saf(*args: str, cwd, timeout: float = 900) -> subprocess.CompletedProcess:
         "ANTHROPIC_API_KEY": KEY,
         "SAF_CLIENT_TOKEN": TOKEN,
         "SAF_MCP_TOKEN": MCP_TOKEN,
+        "SAF_OTEL_TOKEN": OTEL_TOKEN,
     }
     return subprocess.run(
         [sys.executable, "-m", "saf.cli", *args],
@@ -126,6 +129,7 @@ def stack(tmp_path_factory):
     root = tmp_path_factory.mktemp("stack")
     upstream = free_port()
     mcp_port = free_port()
+    otel_port = free_port()
     port = free_port()
     project = f"saf-test-{os.getpid()}"
     (root / "config.yaml").write_text(
@@ -156,6 +160,9 @@ def stack(tmp_path_factory):
                 credential: notes
             approvals:
               ask: [notes_send]
+            tracing:
+              endpoint: "http://host.docker.internal:{otel_port}"
+              headers: {{x-otel-key: {{env: SAF_OTEL_TOKEN}}}}
             compose:
               project: {project}
               extra_hosts: ["host.docker.internal:host-gateway"]
@@ -163,7 +170,9 @@ def stack(tmp_path_factory):
         )
     )
     fake = create_fake_anthropic()
+    collector = Collector()
     with (
+        ServerThread(collector.app, host="0.0.0.0", port=otel_port),
         ServerThread(fake, host="0.0.0.0", port=upstream),
         ServerThread(_notes_mcp().http_app(), host="0.0.0.0", port=mcp_port),
     ):
@@ -177,9 +186,39 @@ def stack(tmp_path_factory):
         try:
             s = Stack(root, port, project)
             s.fake = fake
+            s.collector = collector
             yield s
         finally:
             _saf("down", "config.yaml", cwd=root, timeout=300)
+
+
+def test_traces_and_log_limits(stack):
+    stack.sandbox("print('traced')")
+    spans = stack.collector.wait("saf turn", "gateway llm.request", "invoke_agent agent")
+    turn = [x for x in spans if x.name == "saf turn"][-1]
+    ours = [x for x in spans if x.trace == turn.trace]
+    assert {x.service for x in ours} == {"saf-gateway", "saf-agent"}
+    assert any("run_python" in x.name for x in ours)
+    assert {h["x-otel-key"] for h in stack.collector.headers} == {OTEL_TOKEN}
+    # The agent has the way to the gateway, but not the collector's key.
+    r = stack.exec(
+        "agent",
+        """
+        import glob, os
+        print(glob.glob("/run/secrets/*"), "otel-token" in str(os.environ))
+        """,
+    )
+    assert r.stdout.strip() == "[] False"
+    for service in ("gateway", "agent", "executor", "docker-proxy"):
+        out = subprocess.run(
+            ["docker", "inspect", "-f", "{{json .HostConfig.LogConfig}}", stack.container(service)],
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert json.loads(out) == {
+            "Type": "json-file",
+            "Config": {"max-size": str(10 * 1024 * 1024), "max-file": "3"},
+        }
 
 
 # ---- code inside a sandbox ------------------------------------------------

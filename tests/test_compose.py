@@ -878,3 +878,13 @@ def test_up_checks_for_gvisor_before_building(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "gVisor is required" in result.output and "allow_runc" in result.output
     assert not (tmp_path / ".saf").exists()
+
+
+def test_container_logs_can_be_left_to_docker(tmp_path):
+    raw = {"profile": "compose", "agent": {"model": "anthropic:x"}, "credentials": {}}
+    keyless = {"gateway": {"upstreams": {"anthropic": {"requires_key": False}}}}
+    for logs, limited in ((None, True), ({"logs": False}, False)):
+        data = {**raw, **keyless, **({"compose": logs} if logs else {})}
+        config = parse_config(data, base_dir=tmp_path, check_credentials=False).config
+        services = render(config, data).compose["services"]
+        assert all(("logging" in s) == limited for s in services.values())

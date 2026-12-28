@@ -11,11 +11,13 @@ depends_on:
   - "[[gateway-usage]]"
   - "[[outputs]]"
   - "[[streaming]]"
+  - "[[tracing]]"
 tested_by:
   - "[[test_compose]]"
   - "[[test_files]]"
   - "[[test_harness]]"
   - "[[test_streaming]]"
+  - "[[test_tracing]]"
 ---
 
 Creates sessions, forwards turns to the agent's socket, and records which calls the agent showed the client, so that only those can be approved ([[Approvals]]). A decision is recorded before the agent sees it. If the resumed turn fails, the approvals are dropped, because the agent has rolled the turn back. A session the gateway has forgotten gets a 404 before the agent is asked, because its model calls would be refused.

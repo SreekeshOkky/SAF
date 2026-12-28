@@ -367,6 +367,23 @@ class ToolsConfig(_Strict):
 class AuditConfig(_Strict):
     sink: Literal["jsonl", "stdout", "none"] = "jsonl"
     path: str = "./var/audit"
+    max_bytes: int = 50 * 1024 * 1024
+    """Start a new file when the log would pass this size."""
+    keep: int = Field(default=10, ge=1, le=1000)
+    """Full files kept beside the current one, as ``gateway.jsonl.1`` (the newest) and so on.
+    Older ones are deleted."""
+
+    @field_validator("max_bytes", mode="before")
+    @classmethod
+    def _size(cls, v: Any) -> int:
+        return parse_size(v)
+
+    @field_validator("max_bytes")
+    @classmethod
+    def _large_enough(cls, v: int) -> int:
+        if v < 10_000:
+            raise ValueError("max_bytes must be at least 10,000")
+        return v
 
 
 class EgressConfig(_Strict):
@@ -505,6 +522,19 @@ class ApprovalsConfig(_Strict):
 DEFAULT_ASK = ("github_comment", "github_create_issue", "registry_save")
 
 
+class ContainerLogs(_Strict):
+    """How much Docker keeps of what a container prints (``saf logs``)."""
+
+    max_size: int = 10 * 1024 * 1024
+    """Bytes in one file."""
+    max_files: int = Field(default=3, ge=1, le=100)
+
+    @field_validator("max_size", mode="before")
+    @classmethod
+    def _size(cls, v: Any) -> int:
+        return parse_size(v)
+
+
 class ComposeConfig(_Strict):
     """Settings for ``saf up`` (the ``compose`` profile)."""
 
@@ -522,10 +552,18 @@ class ComposeConfig(_Strict):
     """Process limit for each SAF service container."""
     extra_hosts: list[str] = Field(default_factory=list)
     """Extra ``host:ip`` entries for the gateway, for example a self-hosted model server."""
+    logs: ContainerLogs | None = Field(default_factory=ContainerLogs)
+    """Limits for each container's log. ``false`` leaves it to Docker's own settings, for
+    example when your daemon sends logs elsewhere."""
     registry_image: str = "pgvector/pgvector:pg17"
     """Postgres with pgvector, run for ``tools.registry`` when it has no ``url``."""
     graph_image: str = "neo4j:5-community"
     """Neo4j, run for ``tools.graph`` when it has no ``url``."""
+
+    @field_validator("logs", mode="before")
+    @classmethod
+    def _logs_on_or_off(cls, v: Any) -> Any:
+        return {True: {}, False: None}[v] if isinstance(v, bool) else v
 
 
 class BusConfig(_Strict):
@@ -595,6 +633,34 @@ class HistoryConfig(_Strict):
     window, or 100,000 when it is not known."""
 
 
+class TracingConfig(_Strict):
+    """Sends OpenTelemetry traces of each turn to a collector, through the gateway."""
+
+    endpoint: str
+    """The collector's OTLP/HTTP address, such as ``https://otel.example.com``. ``/v1/traces``
+    is added when it has no path."""
+    headers: dict[str, SecretRef] = Field(default_factory=dict)
+    """Headers for the collector, such as ``authorization``, each a secret reference."""
+    content: bool = False
+    """Also record prompts, answers, and what tools were given and returned."""
+
+    @field_validator("endpoint")
+    @classmethod
+    def _http(cls, v: str) -> str:
+        if not re.fullmatch(r"https?://[^\s/@]+(/\S*)?", v):
+            raise ValueError("endpoint must be an http(s) URL without a user name or password")
+        return v
+
+    @field_validator("headers")
+    @classmethod
+    def _names(cls, v: dict[str, SecretRef]) -> dict[str, SecretRef]:
+        out = {name.lower(): ref for name, ref in v.items()}
+        for name in out:
+            if not re.fullmatch(r"[a-z0-9-]{1,60}", name):
+                raise ValueError(f"header name {name!r} must be letters, digits and -")
+        return out
+
+
 class SAFConfig(_Strict):
     name: str = "saf-agent"
     profile: Literal["local", "compose", "cluster"] = "local"
@@ -607,6 +673,7 @@ class SAFConfig(_Strict):
     approvals: ApprovalsConfig = Field(default_factory=ApprovalsConfig)
     history: HistoryConfig | None = Field(default_factory=HistoryConfig)
     """``false`` sends every message in full, however long the chat."""
+    tracing: TracingConfig | None = None
     runtime_dir: str = "./var/run"
     """Where the gateway and executor put their Unix sockets."""
     compose: ComposeConfig = Field(default_factory=ComposeConfig)

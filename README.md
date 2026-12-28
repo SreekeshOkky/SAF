@@ -271,7 +271,8 @@ See [docs/config.md](docs/config.md) for every option.
 - **Sandboxes** run with `--network none`, `--cap-drop ALL`, `no-new-privileges`, a read-only root, a `noexec` tmpfs, memory, CPU and PID limits, a private IPC namespace, an unprivileged user, and a seccomp profile stricter than Docker's default. gVisor is used when Docker has it.
 - **Inputs are scrubbed.** Mounted folders are copied without `.env`, keys, cloud credentials, or symlinks that could point outside.
 - **Output is capped** and every run has a hard time limit.
-- **Everything is audited.** Each model call, client request, egress attempt, Docker proxy decision and sandbox job is written to an append-only JSONL log, without keys.
+- **Everything is audited.** Each model call, client request, egress attempt, Docker proxy decision and sandbox job is written to an append-only JSONL log, without keys. Full files are renamed, and the oldest are deleted after ten (`gateway.audit`).
+- **Traces.** Set [`tracing.endpoint`](docs/config.md#tracing) to see each turn, with its model and tool calls, in any OpenTelemetry tool. Prompts and answers stay out unless you ask for them.
 
 Read [SECURITY.md](SECURITY.md) for the threat model and what each profile does and does not protect.
 

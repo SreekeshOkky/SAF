@@ -5,7 +5,8 @@ tags:
   - "saf/core"
 source:
   - "src/saf/streaming.py"
-depends_on: []
+depends_on:
+  - "[[tracing]]"
 tested_by:
   - "[[test_streaming]]"
 ---

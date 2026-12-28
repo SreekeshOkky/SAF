@@ -8,6 +8,7 @@ source:
 depends_on:
   - "[[agent-link]]"
   - "[[providers]]"
+  - "[[tracing]]"
 tested_by:
   - "[[test_harness]]"
 ---

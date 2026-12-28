@@ -29,6 +29,7 @@ from ..providers import (
     uses_openai_compatible_api,
 )
 from ..sandbox.files import OUTPUT_FOLDER
+from ..tracing import agent_instrumentation, trace_headers
 from . import capabilities
 from .gateway_tools import GatewayToolset
 from .history import trimming
@@ -45,6 +46,7 @@ CURRENT_SESSION: ContextVar[str] = ContextVar("saf_session", default="default")
 
 async def _tag_session(request: httpx2.Request | httpx.Request) -> None:
     request.headers[SESSION_HEADER] = CURRENT_SESSION.get()
+    request.headers.update(trace_headers())
 
 
 def gateway_http_client(gateway: Path | Link, timeout: float = 600.0) -> httpx2.AsyncClient:
@@ -160,7 +162,11 @@ def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
     wait = lim.timeout + 90 if link.socket is not None else config.job_wait + 30
 
     async def run_python(ctx: RunContext[Any], code: str) -> str:
-        headers = {SESSION_HEADER: CURRENT_SESSION.get(), TOOL_CALL_HEADER: ctx.tool_call_id or ""}
+        headers = {
+            **trace_headers(),
+            SESSION_HEADER: CURRENT_SESSION.get(),
+            TOOL_CALL_HEADER: ctx.tool_call_id or "",
+        }
         async with link.client(timeout=wait) as client:
             response = await client.post(
                 "/jobs", json={"code": code, "session_id": CURRENT_SESSION.get()}, headers=headers
@@ -212,14 +218,20 @@ def build_agent(
         base = StructuredDict(schema) if schema is not None else str
         extra["output_type"] = [base, DeferredToolRequests]
     model = model or build_model(config, gateway_socket)
+    # These come after the spec's own, so a capability there that shortens chats is asked first.
+    added: list[Any] = []
     if config.history is not None:
-        # After the spec's own, so a capability there that shortens chats comes first.
-        extra["capabilities"] = trimming(config.history, model, capabilities.names_in(spec))
+        added += trimming(config.history, model, capabilities.names_in(spec))
+    if config.tracing is not None:
+        link = as_link(gateway_socket)
+        assert link is not None
+        added.append(agent_instrumentation(config, link, CURRENT_SESSION.get))
     return Agent.from_spec(
         spec,
         model=model,
         tools=tools,
         toolsets=toolsets,
+        capabilities=added,
         capability_namespace=capabilities.namespace(),
         **extra,
     )

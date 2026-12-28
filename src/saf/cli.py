@@ -82,6 +82,9 @@ def validate(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
         typer.echo(f"  github:   {', '.join(gh.allow)} on {', '.join(gh.repos)} (in the gateway)")
     for name, server in config.mcp.items():
         typer.echo(f"  mcp:      {name} -> {server.url or ' '.join(server.command or [])}")
+    if config.tracing is not None:
+        what = "with" if config.tracing.content else "without"
+        typer.echo(f"  tracing:  {config.tracing.endpoint} ({what} prompts and answers)")
     typer.echo(f"  approval: {', '.join(config.approval_patterns) or 'none'}")
 
 
@@ -153,6 +156,9 @@ def _require_credentials(config) -> None:
         missing += _unavailable("tools.registry.url", tools.registry.url)
     if tools.graph is not None:
         missing += _unavailable("tools.graph.auth", tools.graph.auth)
+    if config.tracing is not None:
+        for name, ref in config.tracing.headers.items():
+            missing += _unavailable(f"tracing.headers.{name}", ref)
     if config.is_stack:
         missing += _unavailable("gateway.client_token", config.gateway.client_token)
     if config.profile == "cluster":

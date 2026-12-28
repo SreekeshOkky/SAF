@@ -50,6 +50,7 @@ async def serve_gateway(
         token,
         state=state,
         outputs=OutputStore.of(config),
+        tracing=llm_app.state.tracing,
     )
     egress = await EgressProxy(config.gateway.egress, audit).serve(egress_socket)
     audit.write(

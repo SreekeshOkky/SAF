@@ -9,6 +9,7 @@ depends_on: []
 tested_by:
   - "[[test_cluster]]"
   - "[[test_harness]]"
+  - "[[test_tracing]]"
 ---
 
 `Link` hides the difference between the profiles: `local` and `compose` use Unix sockets, `cluster` uses an internal network where each request carries the node token. The token is left out of the object's `repr` so it does not end up in logs.

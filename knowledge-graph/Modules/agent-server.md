@@ -11,10 +11,12 @@ depends_on:
   - "[[config-models]]"
   - "[[gateway-egress]]"
   - "[[streaming]]"
+  - "[[tracing]]"
 tested_by:
   - "[[test_compose]]"
   - "[[test_harness]]"
   - "[[test_streaming]]"
+  - "[[test_tracing]]"
 ---
 
 Listens on a Unix socket that only the gateway mounts. Sessions and their history live in this process's memory, so restarting the agent loses them; the cluster profile uses the stateless [[cluster-agent]] instead.

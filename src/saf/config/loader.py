@@ -6,6 +6,7 @@ import importlib.util
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import ValidationError
@@ -157,6 +158,21 @@ def parse_config(
             "the gateway will fail to start until it is"
         )
 
+    if config.tracing is not None:
+        if check_credentials:
+            for name, ref in config.tracing.headers.items():
+                if not ref.is_available():
+                    report.warnings.append(
+                        f"tracing.headers.{name} ({ref.describe()}) is not available right now"
+                    )
+        host = urlsplit(config.tracing.endpoint).hostname or ""
+        if config.is_stack and (host == "localhost" or host.startswith("127.")):
+            report.warnings.append(
+                f"tracing.endpoint is {host}, which is the gateway's own container; for a "
+                "collector on this machine use host.docker.internal and "
+                "compose.extra_hosts: [host.docker.internal:host-gateway]"
+            )
+
     if check_mounts and config.needs_executor and config.sandbox:
         missing = [
             str(config.resolve_path(m.src))
@@ -223,6 +239,15 @@ def _check_packages(config: SAFConfig, report: Report) -> None:
             f"provider {config.provider!r} needs an extra package "
             f"(`uv sync --extra {config.provider}`)"
         )
+    if config.tracing is not None:
+        for module in ("opentelemetry.sdk", "opentelemetry.exporter.otlp.proto.common"):
+            try:
+                found = importlib.util.find_spec(module) is not None
+            except ModuleNotFoundError:
+                found = False
+            if not found:
+                missing.append("tracing needs extra packages (`uv sync --extra tracing`)")
+                break
     if missing and not config.is_stack:
         raise ConfigError("\n".join(missing))
     # In a stack the agent runs in the SAF image, which may have what this machine lacks.
@@ -247,6 +272,8 @@ def _anchor_secret_files(config: SAFConfig) -> None:
 
     config.credentials = {k: anchor(v) for k, v in config.credentials.items()}
     config.gateway.client_token = anchor(config.gateway.client_token)
+    if config.tracing is not None:
+        config.tracing.headers = {k: anchor(v) for k, v in config.tracing.headers.items()}
 
 
 def load_config(
