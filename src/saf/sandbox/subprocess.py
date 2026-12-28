@@ -20,6 +20,7 @@ from pathlib import Path
 from ..config.models import SandboxConfig, parse_size
 from .base import RunResult, StagedMount, run_process
 from .docker import SandboxUnavailable
+from .files import RUNNER, FileChannel
 
 _ROOT_DIRS = ("/bin", "/lib", "/lib32", "/lib64", "/libx32", "/sbin")
 
@@ -67,18 +68,23 @@ class SubprocessBackend:
                 "this bubblewrap is too old to cap the size of /tmp (needs 0.9 or newer); "
                 "upgrade it or use backend: docker"
             )
+        if self.bwrap is None and self.config.files:
+            raise SandboxUnavailable(
+                "sandbox.files needs a real sandbox; install bubblewrap or use backend: docker"
+            )
         self.mode = "bwrap" if self.bwrap else "unsandboxed"
         self.python = _find_python() if self.bwrap else sys.executable
 
     def _limits(self):
         lim = self.config.limits
         memory = lim.memory_bytes
+        file_size = max(lim.output * 4, self.config.files.max_bytes if self.config.files else 0)
         cpu = max(1, int(lim.timeout) + 1)
 
         def apply() -> None:
             resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
             resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-            resource.setrlimit(resource.RLIMIT_FSIZE, (lim.output * 4, lim.output * 4))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
         return apply
@@ -124,21 +130,28 @@ class SubprocessBackend:
         ]
         for m in mounts:
             argv += ["--ro-bind", str(m.host_path), m.dst]
-        argv += ["--chdir", "/tmp", self.python, "-I", "/sandbox/main.py"]
+        script = RUNNER if self.config.files else "main.py"
+        argv += ["--chdir", "/tmp", self.python, "-I", f"/sandbox/{script}"]
         return argv
 
-    async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
+    async def run(
+        self, script_dir: Path, mounts: list[StagedMount], files: FileChannel | None = None
+    ) -> RunResult:
         if self.mode is None:
             await self.prepare()
         lim = self.config.limits
         if self.mode == "bwrap":
-            return await run_process(
+            result = await run_process(
                 self.build_argv(script_dir, mounts),
-                timeout=lim.timeout,
+                timeout=self.config.run_seconds,
                 output_limit=lim.output,
                 env={"PATH": "/usr/bin:/bin"},
                 preexec_fn=self._limits(),
+                files=files,
             )
+            if files is not None and result.exit_code == 124:  # the runner stopped the code
+                result.timed_out = True
+            return result
         # Unsandboxed: for tests only. Mounts are not remapped.
         with tempfile.TemporaryDirectory(prefix="saf-tmp-") as tmp:
             return await run_process(

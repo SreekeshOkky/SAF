@@ -212,6 +212,7 @@ curl -X POST $API/sessions/ID/messages -H "$AUTH" \
   -d '{"prompt": "What is the 50th prime?"}'
 curl -X POST $API/sessions/ID/approvals -H "$AUTH" \
   -d '{"decisions": {"CALL_ID": true}}'
+curl $API/sessions/ID/files -H "$AUTH"
 curl $API/sessions/ID/usage -H "$AUTH"
 curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>
   </div>
@@ -267,6 +268,10 @@ curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>
 ["sandbox.runtime","auto","auto uses gVisor (runsc) when Docker has it, else runc. runsc fails if gVisor is missing."],
 ["sandbox.allow_runc","false","Allow plain runc outside the local profile."],
 ["sandbox.image","python:3.12-slim","Image the code runs in. It needs python and coreutils timeout. "],
+["sandbox.files.dir","./outputs","Setting sandbox.files to true keeps what the code writes to /tmp/output here, as <session>/<run>/<name>. Off by default."],
+["sandbox.files.max_files","20","Files kept per run."],
+["sandbox.files.max_bytes","10MiB","Bytes kept per run, all files together."],
+["sandbox.files.max_total","1GiB","Bytes in the folder. When it is full, new files are refused."],
 ["sandbox.packages","[]","Python packages the code may import, such as pandas or numpy==2.2.*. saf up, run and chat install them once, from wheels only, on top of the image."],
 ["sandbox.network","none","Always none. The key exists so the file says so."],
 ["sandbox.user","65534:65534","Unprivileged user the code runs as."],

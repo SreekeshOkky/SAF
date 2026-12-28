@@ -137,6 +137,7 @@ def stack(tmp_path_factory):
               model: anthropic:claude-sonnet-5-5
             sandbox:
               packages: [six==1.17.0]
+              files: true
               limits: {{memory: 128m, pids: 64, tmp: 8m, timeout: 8, output: 4096}}
             gateway:
               port: {port}
@@ -201,6 +202,48 @@ def test_sandbox_runs_under_gvisor_with_the_stack(stack):
 def test_sandbox_has_the_configured_packages(stack):
     out = stack.sandbox("import six; print('six', six.__version__)")
     assert "six 1.17.0" in out
+
+
+def test_files_reach_the_client_but_links_planted_by_the_executor_do_not(stack):
+    sid = stack.http.post("/v1/sessions").json()["session_id"]
+    try:
+        code = (
+            "import os\nos.makedirs('/tmp/output/sub')\n"
+            "open('/tmp/output/sub/a.bin', 'wb').write(bytes(range(256)) * 100)\n"
+            "os.symlink('/etc/passwd', '/tmp/output/link')"
+        )
+        r = stack.http.post(f"/v1/sessions/{sid}/messages", json={"prompt": "RUN:\n" + code})
+        reply = r.json()
+        assert "files given to the user: sub/a.bin" in reply["output"], reply
+        assert "link: not a regular file" in reply["output"]
+        [file] = reply["files"]
+        assert file["bytes"] == 25600 and file["path"].endswith("/sub/a.bin")
+        assert stack.http.get(f"/v1/sessions/{sid}/files").json() == [file]
+        r = stack.http.get(f"/v1/sessions/{sid}/files/{file['path']}")
+        assert r.content == bytes(range(256)) * 100
+        assert r.headers["content-disposition"].startswith("attachment")
+        folder = stack.root / "outputs" / sid
+        assert (folder / file["path"]).read_bytes() == r.content
+
+        planted = stack.exec(
+            "executor",
+            f"""
+            import os
+            os.symlink("/run/secrets/saf_anthropic", {str(folder / "r")!r})
+            os.makedirs({str(folder / "x")!r})
+            os.symlink("/run/secrets/saf_anthropic", {str(folder / "x" / "key")!r})
+            os.symlink("/run/secrets", {str(folder / "d")!r})
+            """,
+        )
+        assert planted.returncode == 0, planted.stderr
+        assert stack.http.get(f"/v1/sessions/{sid}/files").json() == [file]
+        for path in ("r", "x/key", "d/saf_anthropic", "../../etc/passwd", "x/..%2f..%2fkey"):
+            r = stack.http.get(f"/v1/sessions/{sid}/files/{path}")
+            assert r.status_code in (400, 404) and KEY not in r.text, path
+        write = stack.exec("gateway", f"open({str(folder / 'w')!r}, 'w')")
+        assert "Read-only file system" in write.stderr
+    finally:
+        stack.http.delete(f"/v1/sessions/{sid}")
 
 
 def test_sandbox_has_no_network(stack):
@@ -502,12 +545,14 @@ def test_executor_cannot_mount_host_paths_through_links(stack):
 
         # A link inside a job folder is dropped from the proxy's copy.
         os.makedirs(JOBS + "/inner", exist_ok=True)
-        open(JOBS + "/inner/main.py", "w").write(
-            "import os; print(sorted(os.listdir('/sandbox')))"
-        )
+        # saf_run.py is what a sandbox starts when sandbox.files is on.
+        for name in ("main.py", "saf_run.py"):
+            open(JOBS + "/inner/" + name, "w").write(
+                "import os; print(sorted(os.listdir('/sandbox')))"
+            )
         if not os.path.islink(JOBS + "/inner/hostroot"):
             os.symlink("/", JOBS + "/inner/hostroot")
-        for p in (JOBS + "/inner", JOBS + "/inner/main.py"):
+        for p in (JOBS + "/inner", JOBS + "/inner/main.py", JOBS + "/inner/saf_run.py"):
             os.chmod(p, 0o755)
         b = create_body(cfg.sandbox, "runsc", Path(JOBS) / "inner", [])
         r = d.post("/containers/create", params={"name": "saf-sbx-inner1"}, json=b)

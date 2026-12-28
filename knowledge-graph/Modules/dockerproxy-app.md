@@ -12,6 +12,7 @@ depends_on:
   - "[[dockerproxy-stage]]"
 tested_by:
   - "[[test_compose]]"
+  - "[[test_files]]"
   - "[[test_packages]]"
 ---
 

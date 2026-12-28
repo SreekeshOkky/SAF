@@ -812,8 +812,8 @@ def test_demux_keeps_the_start_of_each_stream():
         out = Demux(limit=8)
         for i in range(0, len(raw), size):
             out.feed(raw[i : i + size])
-        assert (out.text(1), out.cut[1]) == ("first se", True)
-        assert (out.text(2), out.cut[2]) == ("oops", False)
+        assert (out.streams[1].text(), out.streams[1].cut) == ("first se", True)
+        assert (out.streams[2].text(), out.streams[2].cut) == ("oops", False)
 
 
 @requires_docker

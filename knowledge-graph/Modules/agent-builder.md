@@ -11,10 +11,12 @@ depends_on:
   - "[[agent-link]]"
   - "[[config-models]]"
   - "[[providers]]"
+  - "[[sandbox-files]]"
 tested_by:
   - "[[test_agent]]"
   - "[[test_capabilities]]"
   - "[[test_cluster]]"
+  - "[[test_files]]"
   - "[[test_harness]]"
   - "[[test_packages]]"
 ---

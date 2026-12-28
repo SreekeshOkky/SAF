@@ -15,6 +15,7 @@ credentials:
 sandbox:
   backend: docker                 # or: subprocess (bubblewrap, Linux only)
   runtime: auto                   # gVisor when Docker has it
+  # files: true                   # keep charts and CSVs it writes, in ./outputs
   # packages: [pandas]            # installed once, on top of the image; give it 512m
   limits: {memory: 256m, cpus: 1, pids: 128, timeout: 30s, output: 64KiB}
   mounts:

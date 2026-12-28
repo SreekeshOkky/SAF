@@ -32,9 +32,11 @@ from .compose import (
     Rendered,
     _add_build,
     _hardened,
+    _paths,
     _probe,
     _write_config,
     _write_secret,
+    outputs_mount,
     project_name,
     service_user,
 )
@@ -168,6 +170,7 @@ def render_cluster(
         n for n in secrets if n not in ("saf_redis_acl", "saf_bus_executor", "build_ca", *DB_ONLY)
     )
 
+    outputs = outputs_mount(config)
     services: dict[str, Any] = {}
     own = " ".join(f"{AUDIT_PATH}/{svc}" for svc in AUDITED if svc != "docker-proxy")
     shared = f"{docker_dir} {AUDIT_PATH}/docker-proxy"
@@ -177,12 +180,13 @@ def render_cluster(
         "network_mode": "none",
         "entrypoint": ["sh", "-c"],
         "command": [
-            f"chown {user} {jobs} {own} && chmod 0700 {own} && chmod 0755 {jobs} "
+            f"chown {user} {jobs} {own} {_paths(outputs)}&& chmod 0700 {own} && chmod 0755 {jobs} "
             f"&& chown {uid}:0 {shared} && chmod 0770 {shared} "
             f"&& chown 0:0 {stage} && chmod 0711 {stage}"
         ],
         "volumes": [docker_vol, f"{jobs}:{jobs}", f"{stage}:{stage}"]
-        + [f"{d}:{AUDIT_PATH}/{svc}" for svc, d in audit_dirs.items()],
+        + [f"{d}:{AUDIT_PATH}/{svc}" for svc, d in audit_dirs.items()]
+        + outputs,
         "cap_drop": ["ALL"],
         "cap_add": ["CHOWN", "FOWNER"],
         "security_opt": ["no-new-privileges:true"],
@@ -254,7 +258,7 @@ def render_cluster(
                 "state": {},
             },
             "secrets": key_secrets,
-            "volumes": [cfg_mount, audit_mount["gateway"]],
+            "volumes": [cfg_mount, audit_mount["gateway"]] + [f"{o}:ro" for o in outputs],
             "extra_hosts": list(config.compose.extra_hosts),
             "depends_on": {
                 **after_init,
@@ -288,7 +292,8 @@ def render_cluster(
             "networks": ["jobs"],
             "secrets": ["saf_bus_executor"],
             "volumes": [docker_vol, f"{jobs}:{jobs}", cfg_mount, audit_mount["executor"]]
-            + [f"{src}:{src}:ro" for src in mount_srcs],
+            + [f"{src}:{src}:ro" for src in mount_srcs]
+            + outputs,
             "depends_on": {
                 **after_init,
                 "redis": {"condition": "service_healthy"},

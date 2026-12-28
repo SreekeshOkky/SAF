@@ -167,6 +167,8 @@ def parse_config(
             raise ConfigError(
                 "sandbox mount sources do not exist:\n" + "\n".join(f"  {p}" for p in missing)
             )
+    if config.needs_executor and config.sandbox and config.sandbox.files:
+        _check_output_folder(config)
     if config.sandbox:
         if config.sandbox.backend == "subprocess" and config.sandbox.allow_unsandboxed:
             report.warnings.append(
@@ -174,6 +176,25 @@ def parse_config(
                 "access. Use it only for tests."
             )
     return report
+
+
+def _check_output_folder(config: SAFConfig) -> None:
+    assert config.sandbox is not None and config.sandbox.files is not None
+    folder = config.resolve_path(config.sandbox.files.dir).resolve()
+    if config.base_dir.resolve().is_relative_to(folder):
+        raise ConfigError(
+            f"sandbox.files.dir ({folder}) holds this config; use a folder of its own, "
+            "because the executor may write there"
+        )
+    if ":" in str(folder):
+        raise ConfigError(f"sandbox.files.dir ({folder}) must not contain a colon")
+    for mount in config.sandbox.mounts:
+        src = config.resolve_path(mount.src).resolve()
+        if src.is_relative_to(folder) or folder.is_relative_to(src):
+            raise ConfigError(
+                f"sandbox.files.dir ({folder}) overlaps the sandbox mount {mount.src}, so one "
+                "session's sandboxes could read another's files; use separate folders"
+            )
 
 
 # Model providers whose client is an optional extra of SAF.

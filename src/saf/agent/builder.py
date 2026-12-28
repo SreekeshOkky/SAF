@@ -28,6 +28,7 @@ from ..providers import (
     canonical_provider,
     uses_openai_compatible_api,
 )
+from ..sandbox.files import OUTPUT_FOLDER
 from . import capabilities
 from .gateway_tools import GatewayToolset
 from .link import Link, as_link
@@ -114,6 +115,11 @@ def format_result(result: dict[str, Any]) -> str:
         if text or stream == "stdout":
             note = " (cut at the output limit)" if result.get(f"{stream}_truncated") else ""
             parts.append(f"{stream}{note}:\n{text}")
+    if files := result.get("files"):
+        names = ", ".join(f"{f['path'].partition('/')[2]} ({f['bytes']} bytes)" for f in files)
+        parts.append(f"files given to the user: {names}")
+    if notes := result.get("file_notes"):
+        parts.append("files not given to the user:\n" + "\n".join(notes))
     return "\n".join(parts)
 
 
@@ -137,6 +143,13 @@ def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
         f"and a writable /tmp that is wiped after the run. {installed} "
         "Nothing persists between runs.",
     ]
+    if sandbox.files:
+        lines[1] = (
+            "Print every result you need to see. To give the user a file, such as a chart or a "
+            f"CSV, write it to {OUTPUT_FOLDER} (at most {sandbox.files.max_files} files and "
+            f"{sandbox.files.max_bytes} bytes per run). The user gets the files; you get only "
+            "their names, and later runs cannot read them."
+        )
     if sandbox.mounts:
         lines.append("Read-only input files: " + ", ".join(m.dst for m in sandbox.mounts) + ".")
     if config.tools.run_python.description:

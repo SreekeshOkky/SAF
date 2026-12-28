@@ -16,6 +16,7 @@ depends_on:
   - "[[executor-package]]"
   - "[[gateway-app]]"
   - "[[gateway-egress]]"
+  - "[[outputs]]"
   - "[[sandbox-kubernetes]]"
 tested_by:
   - "[[test_cluster]]"

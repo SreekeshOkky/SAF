@@ -8,6 +8,7 @@ source:
 depends_on:
   - "[[approve]]"
   - "[[config-models]]"
+  - "[[outputs]]"
 tested_by: []
 ---
 

@@ -71,6 +71,8 @@ def validate(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
         typer.echo(f"  sandbox:  {s.backend}, runtime {s.runtime}, image {s.image}, network none")
         if s.packages:
             typer.echo(f"  packages: {', '.join(s.packages)}")
+        if s.files:
+            typer.echo(f"  files:    kept in {config.resolve_path(s.files.dir)}")
         for m in s.mounts:
             typer.echo(f"  mount:    {m.src} -> {m.dst} (ro{', scrubbed' if s.scrub else ''})")
     tools = [n for n, v in config.tools if v is not None and getattr(v, "enabled", True)]

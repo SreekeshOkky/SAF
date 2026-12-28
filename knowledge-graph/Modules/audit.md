@@ -10,6 +10,7 @@ depends_on:
 tested_by:
   - "[[test_cluster]]"
   - "[[test_compose]]"
+  - "[[test_files]]"
   - "[[test_harness]]"
 ---
 

@@ -15,6 +15,7 @@ from ..agent.link import Link
 from ..config.models import SAFConfig
 from ..gateway.app import create_app
 from ..gateway.egress import EgressProxy
+from ..outputs import OutputStore
 from .bus import JobBus, Worker
 from .client import create_cluster_client_app
 from .store import RedisBudget, RedisState
@@ -62,7 +63,9 @@ async def serve_gateway_node(config: SAFConfig, agent_url: str, host: str = "0.0
         config, state=state, budget=budget, bus=JobBus(redis, prefix), node_token=node_token
     )
     audit = internal.state.audit
-    public = create_cluster_client_app(state, budget, audit, agent_url, node_token, token)
+    public = create_cluster_client_app(
+        state, budget, audit, agent_url, node_token, token, outputs=OutputStore.of(config)
+    )
     egress = None
     if config.gateway.egress.allow:
         egress = await EgressProxy(config.gateway.egress, audit, token=node_token).serve_tcp(

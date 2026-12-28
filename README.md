@@ -253,6 +253,7 @@ sandbox:                           # `sandbox: true` uses every default below
   runtime: auto                    # auto | runsc (gVisor) | runc
   image: python:3.12-slim
   packages: [pandas]               # installed once, before any sandbox starts
+  files: true                      # keep what the code writes to /tmp/output in ./outputs
   limits: {memory: 256m, cpus: 1, pids: 128, timeout: 30s, output: 1MiB}
   mounts:
     - {src: ./data, dst: /data}    # read-only; credential files are scrubbed out

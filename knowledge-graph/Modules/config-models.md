@@ -13,6 +13,7 @@ tested_by:
   - "[[test_compose]]"
   - "[[test_config]]"
   - "[[test_docs]]"
+  - "[[test_files]]"
   - "[[test_harness]]"
   - "[[test_kubernetes]]"
   - "[[test_packages]]"

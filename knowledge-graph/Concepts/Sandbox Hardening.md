@@ -14,3 +14,5 @@ Every run gets a new sandbox that is deleted afterwards. With Docker it has no n
 With no network, nothing can be installed at run time. `sandbox.packages` are installed beforehand by the person's own command ([[sandbox-image]]).
 
 Mounted folders are read-only and, by default, copied without credential files or links ([[sandbox-base]]).
+
+Files come out as text on stdout ([[sandbox-files]]). A writable host folder was avoided because it has no size limit of its own, and the code could leave links in it for the executor to follow.

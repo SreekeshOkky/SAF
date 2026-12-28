@@ -23,6 +23,7 @@ from redis.exceptions import LockError
 from ..agent.link import NODE_TOKEN_HEADER
 from ..audit import AuditLog
 from ..gateway.client import _bad_session
+from ..outputs import OutputStore
 from .store import RedisBudget, RedisState
 
 TURN_TIMEOUT = 900.0
@@ -37,6 +38,7 @@ def create_cluster_client_app(
     node_token: str,
     token: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    outputs: OutputStore | None = None,
 ) -> FastAPI:
     agents = httpx.AsyncClient(
         transport=transport,
@@ -99,6 +101,7 @@ def create_cluster_client_app(
                 "start": start,
                 "expired": expired,
             }
+            before = outputs.list(sid) if outputs else []
             try:
                 r = await agents.post("/turn", json=payload)
             except httpx.HTTPError as e:
@@ -141,6 +144,8 @@ def create_cluster_client_app(
             step=reply.get("status"),
             ms=round((time.monotonic() - started) * 1000),
         )
+        if outputs is not None:  # from the folder, not from the agent
+            reply["files"] = outputs.new_since(sid, before)
         return reply
 
     @app.get("/health")
@@ -189,6 +194,24 @@ def create_cluster_client_app(
             denied=sorted(k for k, v in decisions.items() if not v),
         )
         return await turn(sid, {"decisions": decisions})
+
+    @app.get("/v1/sessions/{sid}/files")
+    async def list_files(sid: str):
+        if bad := _bad_session(sid):
+            return bad
+        if outputs is None or not await state.known(sid):
+            return JSONResponse({"error": "unknown session, or sandbox.files is off"}, 404)
+        return outputs.list(sid)
+
+    @app.get("/v1/sessions/{sid}/files/{path:path}")
+    async def get_file(sid: str, path: str):
+        if bad := _bad_session(sid):
+            return bad
+        if outputs is None or not await state.known(sid):
+            return JSONResponse({"error": "unknown session, or sandbox.files is off"}, 404)
+        response = outputs.download(sid, path)
+        audit.write("client.file", session=sid, path=path[:300], status=response.status_code)
+        return response
 
     @app.delete("/v1/sessions/{sid}")
     async def end_session(sid: str):

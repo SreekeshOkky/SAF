@@ -135,6 +135,31 @@ class Mount(_Strict):
         return v
 
 
+class SandboxFiles(_Strict):
+    """Lets sandboxed code hand files to the user: whatever it leaves in ``/tmp/output``."""
+
+    dir: str = "./outputs"
+    """Where they are kept, as ``<dir>/<session>/<run>/<name>``. SAF never deletes them."""
+    max_files: int = Field(default=20, ge=1, le=1000)
+    """Files per run."""
+    max_bytes: int = 10 * 1024 * 1024
+    """Bytes per run, all files together. ``limits.tmp`` applies as well."""
+    max_total: int = 1024**3
+    """Bytes in ``dir``. When it is full, new files are refused until you clear it."""
+
+    @field_validator("max_bytes", "max_total", mode="before")
+    @classmethod
+    def _size(cls, v: Any) -> int:
+        return parse_size(v)
+
+    @field_validator("max_bytes")
+    @classmethod
+    def _fits_in_memory(cls, v: int) -> int:
+        if not 0 < v <= 100 * 1024 * 1024:
+            raise ValueError("max_bytes must be between 1 byte and 100MiB")
+        return v
+
+
 class SandboxConfig(_Strict):
     backend: Literal["docker", "subprocess"] = "docker"
     """``docker`` (default): one hardened container per run. ``subprocess``: bubblewrap
@@ -151,6 +176,8 @@ class SandboxConfig(_Strict):
     """Sandboxes never get a network. The field exists so the file says so."""
     user: str = "65534:65534"
     limits: SandboxLimits = Field(default_factory=SandboxLimits)
+    files: SandboxFiles | None = None
+    """``true``, or settings, to keep the files the code writes. Off by default."""
     mounts: list[Mount] = Field(default_factory=list)
     scrub: bool = True
     """Copy mounts through a filter that drops credential files (``.env``, ``*.pem``, ...)."""
@@ -176,6 +203,11 @@ class SandboxConfig(_Strict):
             out.append(str(req))
         return sorted(set(out))
 
+    @field_validator("files", mode="before")
+    @classmethod
+    def _files_bool(cls, v: Any) -> Any:
+        return {} if v is True else None if v is False else v
+
     @model_validator(mode="after")
     def _packages_need_docker(self) -> SandboxConfig:
         if self.packages and self.backend != "docker":
@@ -184,6 +216,11 @@ class SandboxConfig(_Strict):
                 "packages of this machine's Python"
             )
         return self
+
+    @property
+    def run_seconds(self) -> float:
+        """The longest a sandbox may run: the code's limit, plus time to send its files."""
+        return self.limits.timeout + (10 if self.files else 0)
 
     @property
     def run_image(self) -> str:
@@ -623,7 +660,7 @@ class SAFConfig(_Strict):
         full run and its start-up), the job is claimed ``cluster.job_grace`` later
         (plus the executors' 5s claim check), and runs again.
         """
-        timeout = self.sandbox.limits.timeout if self.sandbox else 0.0
+        timeout = self.sandbox.run_seconds if self.sandbox else 0.0
         return 2 * (timeout + 60) + self.cluster.job_grace + 5
 
     @property

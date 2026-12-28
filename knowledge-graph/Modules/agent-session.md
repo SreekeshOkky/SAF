@@ -10,6 +10,7 @@ depends_on:
   - "[[agent-turns]]"
   - "[[approve]]"
   - "[[config-models]]"
+  - "[[outputs]]"
 tested_by: []
 ---
 

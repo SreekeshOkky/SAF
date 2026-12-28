@@ -16,7 +16,8 @@ from pathlib import Path
 
 from ..config.models import SandboxConfig
 from .base import RunResult, StagedMount, run_process
-from .spec import seccomp_profile
+from .files import FileChannel
+from .spec import sandbox_command, seccomp_profile
 
 
 class SandboxUnavailable(RuntimeError):
@@ -143,21 +144,13 @@ class DockerBackend:
             argv += ["--volume", f"{m.host_path}:{m.dst}:ro"]
         if self.runtime == "runsc":
             argv += ["--runtime", "runsc"]
-        # coreutils `timeout` enforces the limit on the code itself (exit 124);
-        # the outer timeout in run() also covers container start-up.
-        argv += [
-            c.run_image,
-            "timeout",
-            "-k",
-            "2",
-            f"{lim.timeout:g}",
-            "python",
-            "-I",
-            "/sandbox/main.py",
-        ]
-        return argv
+        # The command enforces the limit on the code itself (exit 124); the outer
+        # timeout in run() also covers container start-up.
+        return [*argv, c.run_image, *sandbox_command(c)]
 
-    async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
+    async def run(
+        self, script_dir: Path, mounts: list[StagedMount], files: FileChannel | None = None
+    ) -> RunResult:
         if self.runtime is None:
             await self.prepare()
         name = f"saf-sbx-{uuid.uuid4().hex[:12]}"
@@ -165,9 +158,10 @@ class DockerBackend:
         try:
             result = await run_process(
                 argv,
-                timeout=self.config.limits.timeout + 15,
+                timeout=self.config.run_seconds + 15,
                 output_limit=self.config.limits.output,
                 on_timeout=[self.docker, "kill", name],
+                files=files,
             )
             # 125 with this prefix is the docker CLI's own failure, not the code's.
             if result.exit_code == 125 and result.stderr.startswith("docker: "):
