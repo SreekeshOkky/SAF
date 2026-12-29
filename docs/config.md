@@ -6,6 +6,8 @@ Only `agent.model` is required. Unknown keys are errors, so a typo never silentl
 
 A [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/), passed to `Agent.from_spec`. Use any spec field: `instructions`, `model_settings`, `capabilities`, `output_schema`, `retries`, and so on.
 
+`capabilities` takes Pydantic AI's own names, those of the [`pydantic-ai-harness`](https://pydantic.dev/docs/ai/harness/) package (`uv sync --extra harness`), and any an installed package publishes as a `pydantic_ai.capabilities` entry point. An unknown name is an error. A package missing on this machine is an error in the `local` profile and a warning in the others, where the agent runs in the SAF image.
+
 `model` must name its provider, for example `anthropic:claude-sonnet-5-5`, `openai:gpt-5`, `google:gemini-3-pro`, `zai:glm-4.6` or `ollama:llama3.2`. SAF points that provider at the gateway. The README's [Supported models](../README.md#supported-models) table lists the built-in providers and their key variables. A provider that Pydantic AI doesn't know is reached through its OpenAI-compatible API once you add it under `gateway.upstreams`. Bedrock and Vertex AI are not supported yet, because they use cloud signing instead of an API key.
 
 ## `name`
@@ -117,14 +119,14 @@ MCP servers the gateway connects to, keyed by a short name (lowercase letters, d
 | `trust` | all `true` | `private_data`, `untrusted_content`, `can_send`: what the tools can do, for the trifecta check. Unknown means yes. |
 | `timeout` | `60s` | Per-request timeout. |
 
-A server that cannot be reached at start is skipped and logged as `mcp.error`; the rest still work.
+A server that cannot be reached at start is logged as `mcp.error`, and the rest still work. The gateway keeps trying it, at most a minute apart; once it answers, `mcp.connected` is logged and the agent sees its tools within a few seconds.
 
 ## `approvals`
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ask` | `[github_comment, github_create_issue, registry_save]` | Tool names or `fnmatch` patterns (`run_python`, `notes_*`) that need a person's yes before they run. Setting it replaces the default. |
-| `timeout` | `1h` | Pending approvals expire after this long. |
+| `timeout` | `1h` | Pending approvals expire after this long. The next prompt then drops the paused turn and starts a new one. In the stack profiles, a session unused for this long plus an hour is forgotten, and its next request gets a 404. |
 
 In the `compose` profile, approvals for gateway tools (GitHub and MCP) are enforced by the gateway. For `run_python`, and in the `local` profile, the agent process asks; see SECURITY.md.
 
@@ -145,7 +147,7 @@ The client API's `POST /v1/sessions/{id}/approvals` needs one decision for each 
 | `egress.ports` | `[443]` | Ports allowed for those hosts. |
 | `egress.allow_private` | `false` | Allow hosts that resolve to private, loopback or link-local addresses. |
 | `budgets.session_requests` | none | Model calls per session. Further calls get HTTP 429. |
-| `budgets.session_tokens` | none | Input plus output tokens per session, counted from provider responses. |
+| `budgets.session_tokens` | none | Input plus output tokens per session, counted from provider responses, or estimated (about 4 characters per token) when a reply has no count or was cut off. |
 | `budgets.total_tokens` | none | Tokens across all sessions since the gateway started. |
 
 The gateway attaches a key only to inference requests: `POST` to paths such as `chat/completions`, `responses`, `embeddings`, `v1/messages` and Gemini's `models/*:generateContent`. Anything else (files, fine-tuning, batches, admin APIs) gets a 403. To allow more, set `allowed_paths` (glob patterns relative to `url`, `["*"]` for any) and `allowed_methods`.

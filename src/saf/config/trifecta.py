@@ -13,11 +13,41 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..agent.capabilities import names_in as capability_names
+from ..agent.capabilities import on_host
 from .models import SAFConfig
 
 # Pydantic AI capabilities that read the web (untrusted content) and can put
 # data in a URL the model picks (a way out).
-WEB_CAPABILITIES = ("WebFetch", "WebSearch", "web_fetch", "web_search")
+WEB_CAPABILITIES = (
+    "WebFetch",
+    "WebSearch",
+    "web_fetch",
+    "web_search",
+    "XSearch",
+    # pydantic-ai-harness
+    "BrowserUse",
+    "CDPBrowser",
+    "ExaAgent",
+    "ExaSearch",
+    "FirecrawlSearch",
+    "KeenableSearch",
+    "PlaywrightBrowser",
+    "YouResearch",
+    "YouSearch",
+)
+# Capabilities that can do all three on their own: accounts on other services, MCP
+# servers the agent connects to itself, and (in the local profile) this machine.
+SERVICE_CAPABILITIES = (
+    "MCP",
+    "ComputerUse",
+    "GitHub",
+    "GoogleWorkspace",
+    "Linear",
+    "Notion",
+    "Slack",
+    "StackOne",
+)
 
 
 @dataclass
@@ -41,16 +71,6 @@ class Trifecta:
             + "). Injected text could make it leak the data. Require approval for the "
             "outbound tools (approvals.ask), or remove one of the three."
         )
-
-
-def _capability_names(config: SAFConfig) -> list[str]:
-    names = []
-    for cap in config.agent.get("capabilities") or []:
-        if isinstance(cap, str):
-            names.append(cap)
-        elif isinstance(cap, dict) and cap:
-            names.append(next(iter(cap)))
-    return names
 
 
 def _all_approved(config: SAFConfig, server: str, tools: list[str] | None) -> bool:
@@ -101,10 +121,20 @@ def check(config: SAFConfig) -> Trifecta:
         if server.trust.can_send and not _all_approved(config, name, server.tools):
             t.outbound.append(f"MCP {name} without approval")
 
-    web = [c for c in _capability_names(config) if c in WEB_CAPABILITIES]
+    names = capability_names(config.agent)
+    web = [c for c in names if c in WEB_CAPABILITIES]
     if web:
         t.untrusted_content.append(", ".join(web))
         t.outbound.append(", ".join(web))
+    # In a stack these reach only gateway.egress.allow, which is counted below.
+    services = [c for c in names if c in SERVICE_CAPABILITIES] if not config.is_stack else []
+    if services:
+        for part in (t.private_data, t.untrusted_content, t.outbound):
+            part.append(", ".join(services))
+    host = on_host(config.agent) if not config.is_stack else []
+    if host:
+        t.private_data.append(", ".join(host))
+        t.outbound.append(", ".join(host))
     if config.gateway.egress.allow and config.is_stack:
         t.untrusted_content.append("gateway.egress.allow")
         t.outbound.append("gateway.egress.allow")

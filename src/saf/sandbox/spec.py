@@ -58,7 +58,8 @@ def docker_bytes(value: str) -> int:
 
 
 def log_max_bytes(output_limit: int) -> int:
-    """Largest container log a sandbox may keep: room for the output limit and stderr."""
+    """Largest container log a sandbox may keep. SAF reads the output as it is written, not
+    from this log; the cap keeps a run from filling the host's disk."""
     return max(output_limit * 4, 65536)
 
 
@@ -115,8 +116,8 @@ def create_body(
             "IpcMode": "private",
             "Binds": binds,
             "Runtime": runtime,
-            # Output beyond the limit is cut by the executor; this stops a run
-            # from filling the host's disk with logs first.
+            # The executor reads the output live and cuts it at the limit; this only
+            # stops a run from filling the host's disk with logs.
             "LogConfig": {
                 "Type": "json-file",
                 "Config": {"max-size": str(log_max_bytes(lim.output)), "max-file": "1"},

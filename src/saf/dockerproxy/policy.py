@@ -31,7 +31,9 @@ from ..sandbox.spec import (
 
 _SANDBOX_NAME = re.compile(re.escape(SANDBOX_NAME_PREFIX) + r"[a-z0-9]{1,32}")
 _VERSION_PREFIX = re.compile(r"^/v\d+\.\d+(?=/)")
-_CONTAINER_ACTION = re.compile(r"^/containers/([A-Za-z0-9_.-]+)(?:/(start|wait|kill|logs|json))?$")
+_CONTAINER_ACTION = re.compile(
+    r"^/containers/([A-Za-z0-9_.-]+)(?:/(start|wait|kill|attach|json))?$"
+)
 
 
 def is_sandbox_name(name: str) -> bool:
@@ -138,10 +140,11 @@ class Policy:
                 if action == "kill" and set(params) - {"signal"}:
                     raise Denied("kill options are not allowed")
                 return action
-            if method == "GET" and action == "logs":
-                if params.get("follow") in ("1", "true"):
-                    raise Denied("following logs is not allowed")
-                return "logs"
+            if method == "POST" and action == "attach":
+                # Output only: never the sandbox's stdin.
+                if params != {"stream": "1", "stdout": "1", "stderr": "1"}:
+                    raise Denied("attach may only stream stdout and stderr")
+                return "attach"
             if method == "GET" and action == "json":
                 return "inspect"
             if method == "DELETE" and action is None:

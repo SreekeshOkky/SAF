@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+import httpx
 import httpx2
 from pydantic_ai import Agent, DeferredToolRequests, RunContext, StructuredDict, Tool
 from pydantic_ai.models import Model, infer_model
@@ -27,6 +28,7 @@ from ..providers import (
     canonical_provider,
     uses_openai_compatible_api,
 )
+from . import capabilities
 from .gateway_tools import GatewayToolset
 from .link import Link, as_link
 
@@ -39,7 +41,7 @@ EXECUTOR_HOST = "http://saf-executor"
 CURRENT_SESSION: ContextVar[str] = ContextVar("saf_session", default="default")
 
 
-async def _tag_session(request: httpx2.Request) -> None:
+async def _tag_session(request: httpx2.Request | httpx.Request) -> None:
     request.headers[SESSION_HEADER] = CURRENT_SESSION.get()
 
 
@@ -54,7 +56,16 @@ def gateway_http_client(gateway: Path | Link, timeout: float = 600.0) -> httpx2.
     )
 
 
-def gateway_provider_factory(http_client: httpx2.AsyncClient, base: str = GATEWAY_HOST):
+def _httpx_client(link: Link, timeout: float) -> httpx.AsyncClient:
+    """The same client for the Groq SDK, which takes only ``httpx``, not ``httpx2``."""
+    client = link.client(timeout)
+    client.event_hooks = {"request": [_tag_session]}
+    return client
+
+
+def gateway_provider_factory(
+    http_client: httpx2.AsyncClient | httpx.AsyncClient, base: str = GATEWAY_HOST
+):
     """Return a Pydantic AI provider factory that points every provider at the gateway."""
 
     def factory(name: str) -> Provider[Any]:
@@ -71,9 +82,13 @@ def gateway_provider_factory(http_client: httpx2.AsyncClient, base: str = GATEWA
 def build_model(config: SAFConfig, gateway: Path | Link) -> Model:
     link = as_link(gateway)
     assert link is not None
-    client = gateway_http_client(link, timeout=config.gateway.timeout)
     provider_name, model_name = config.model_name.split(":", 1)
     provider = canonical_provider(provider_name)
+    timeout = config.gateway.timeout
+    if provider == "groq":
+        factory = gateway_provider_factory(_httpx_client(link, timeout), link.url)
+        return infer_model(config.model_name, provider_factory=factory)
+    client = gateway_http_client(link, timeout=timeout)
     if uses_openai_compatible_api(provider):
         profile = grok_model_profile(model_name) if provider == "xai" else None
         return OpenAIChatModel(
@@ -132,7 +147,11 @@ def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
                 "/jobs", json={"code": code, "session_id": CURRENT_SESSION.get()}, headers=headers
             )
         if response.status_code != 200:
-            return f"the sandbox could not run this code: {response.text}"
+            try:
+                reason = response.json()["error"]
+            except (ValueError, KeyError, TypeError):
+                reason = response.text or f"HTTP {response.status_code}"
+            return f"the sandbox could not run this code: {reason}"
         return format_result(response.json())
 
     return Tool(
@@ -145,8 +164,10 @@ def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
 
 def can_pause(config: SAFConfig) -> bool:
     """True when some tool may need approval, so a run can end waiting for a person."""
-    return (config.run_python_enabled and config.needs_approval("run_python")) or (
-        config.has_gateway_tools
+    return (
+        (config.run_python_enabled and config.needs_approval("run_python"))
+        or config.has_gateway_tools
+        or bool(config.agent.get("capabilities"))  # some, like Permissions, ask as well
     )
 
 
@@ -176,5 +197,6 @@ def build_agent(
         model=model or build_model(config, gateway_socket),
         tools=tools,
         toolsets=toolsets,
+        capability_namespace=capabilities.namespace(),
         **extra,
     )

@@ -279,7 +279,7 @@ async def test_session_moves_between_gateway_nodes(tmp_path, redis_url, redis):
         # History survived the hop: a second turn on node B still sees the first.
         r = await b.post(f"/v1/sessions/{sid}/messages", json={"prompt": "two"})
         assert r.json()["status"] == "needs_approval"
-        hist, _ = await RedisState(redis).load(sid)
+        hist, _, _ = await RedisState(redis).load(sid)
         assert b"ran one" in hist
         r = await b.post(f"/v1/sessions/{sid}/approvals", json={"decisions": {"call-two": False}})
         assert r.json()["status"] == "done"
@@ -344,6 +344,38 @@ async def test_failed_approval_turn_can_be_retried(redis):
     assert await RedisState(redis).waiting(sid) == {"c1"}  # back to waiting, not approved
     r = await gw(app, "POST", f"/v1/sessions/{sid}/approvals", json={"decisions": {"c1": True}})
     assert r.status_code == 200 and r.json()["status"] == "done"
+
+
+async def test_expired_approvals_do_not_lock_the_session(tmp_path, redis):
+    config = cluster_config(tmp_path, approvals={"ask": ["run_python"]})
+    from saf.agent.builder import build_agent
+
+    link = Link(url="http://127.0.0.1:1", token=NODE)
+    agent = create_agent_node(
+        config, link, NODE, agent=build_agent(config, link, link, model=code_model())
+    )
+    state = RedisState(redis)
+    app = create_cluster_client_app(
+        state,
+        RedisBudget(redis, BudgetConfig()),
+        AuditLog(AuditConfig(sink="none"), "g"),
+        "http://agent",
+        NODE,
+        transport=httpx.ASGITransport(app=agent),
+    )
+    sid = (await gw(app, "POST", "/v1/sessions")).json()["session_id"]
+    messages, approvals = f"/v1/sessions/{sid}/messages", f"/v1/sessions/{sid}/approvals"
+    r = await gw(app, "POST", messages, json={"prompt": "one"})
+    assert r.json()["status"] == "needs_approval"
+    r = await gw(app, "POST", messages, json={"prompt": "two"})
+    assert r.status_code == 409  # still waiting
+    await redis.delete(f"saf:appr:{sid}")  # what Redis does when approvals.timeout passes
+    r = await gw(app, "POST", approvals, json={"decisions": {"call-one": True}})
+    assert r.status_code == 409 and "expired" in r.json()["error"]
+    r = await gw(app, "POST", messages, json={"prompt": "two"})
+    assert r.status_code == 200 and r.json()["approvals"][0]["id"] == "call-two"
+    history, _, _ = await state.load(sid)
+    assert b"call-one" not in history  # the abandoned turn is gone
 
 
 @pytest.mark.parametrize(

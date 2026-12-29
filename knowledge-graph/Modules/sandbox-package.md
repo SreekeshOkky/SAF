@@ -9,6 +9,7 @@ depends_on:
   - "[[sandbox-base]]"
   - "[[sandbox-docker]]"
 tested_by:
+  - "[[test_compose]]"
   - "[[test_sandbox]]"
 ---
 

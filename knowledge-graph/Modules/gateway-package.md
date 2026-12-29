@@ -8,7 +8,9 @@ source:
 depends_on:
   - "[[gateway-app]]"
 tested_by:
+  - "[[test_agent]]"
   - "[[test_cluster]]"
+  - "[[test_compose]]"
   - "[[test_gateway]]"
   - "[[test_harness]]"
 ---

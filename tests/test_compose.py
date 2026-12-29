@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 
 import httpx
@@ -20,10 +21,16 @@ from saf.dockerproxy.app import build_policy
 from saf.dockerproxy.app import create_app as create_proxy
 from saf.dockerproxy.policy import Denied
 from saf.dockerproxy.stage import Stager
+from saf.executor import Executor
+from saf.executor import create_app as create_executor
 from saf.gateway.client import create_client_app
 from saf.gateway.egress import EgressProxy, address_is_public, host_allowed
 from saf.gateway.usage import Budget, UsageMeter
+from saf.sandbox import SandboxUnavailable
+from saf.sandbox.engine import Demux, DockerEngineBackend
 from saf.sandbox.spec import create_body
+
+from .conftest import ServerThread, free_port, requires_docker
 
 MODEL = {"model": "anthropic:claude-sonnet-5-5"}
 
@@ -218,9 +225,13 @@ def test_policy_tracks_its_own_containers(policy):
     p.remember(cid, "saf-sbx-one")
     assert p.check("POST", f"/containers/{cid}/start", {}) == "start"
     assert p.check("POST", f"/containers/{cid[:12]}/wait", {}) == "wait"
-    assert p.check("GET", f"/containers/{cid}/logs", {"stdout": "1"}) == "logs"
+    output = {"stream": "1", "stdout": "1", "stderr": "1"}
+    assert p.check("POST", f"/containers/{cid}/attach", output) == "attach"
+    for params in ({**output, "stdin": "1"}, {**output, "logs": "1"}, {}):
+        with pytest.raises(Denied, match="attach"):
+            p.check("POST", f"/containers/{cid}/attach", params)
     with pytest.raises(Denied):
-        p.check("GET", f"/containers/{cid}/logs", {"follow": "1"})
+        p.check("GET", f"/containers/{cid}/logs", {"stdout": "1"})
     with pytest.raises(Denied):
         p.check("POST", f"/containers/{cid[:4]}/start", {})  # short prefixes match too much
     assert p.names_for(cid) == ["saf-sbx-one"]
@@ -695,3 +706,175 @@ def test_cluster_render_gives_gateways_a_client_token_agents_never_see(tmp_path,
     assert resolved["gateway"]["client_token"] == {"file": "/run/secrets/saf_client_token"}
     render(config, raw, tmp_path / ".saf")
     assert token_file.read_text() == first  # reused by later runs
+
+
+def test_usage_meter_reads_only_the_providers_usage():
+    m = UsageMeter()
+    fake = {"usage": {"output_tokens": 999}, "output_tokens": 999}
+    reply = {
+        "content": [{"type": "tool_use", "input": fake}],
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    }
+    m.feed(json.dumps(reply).encode())
+    assert m.finish(4000) == (10, 5)
+
+
+def test_usage_meter_estimates_a_stream_without_usage():
+    m = UsageMeter()
+    for word in ("Hello", " there", " you"):
+        m.feed(f'data: {{"choices": [{{"delta": {{"content": "{word}"}}}}]}}\n\n'.encode())
+    m.feed(b"data: [DONE]\n\n")
+    tokens_in, tokens_out = m.finish(4000)
+    assert tokens_in == 1000 and 3 <= tokens_out <= 10
+
+
+def test_usage_meter_estimates_a_stream_that_was_cut_off():
+    m = UsageMeter()
+    m.feed(b'data: {"message": {"usage": {"input_tokens": 12, "output_tokens": 1}}}\n\n')
+    m.feed(b'data: {"delta": {"text": "' + b"x" * 400 + b'"}}\n\n')
+    assert m.finish(4000, complete=False) == (12, 100)
+
+
+def test_hanging_up_early_still_counts(tmp_path, sock_dir):
+    """The agent closes a stream before the usage at its end arrives."""
+    from fastapi import FastAPI
+    from fastapi.responses import StreamingResponse
+
+    from saf.gateway import create_app
+
+    upstream = FastAPI()
+
+    @upstream.post("/chat/completions")
+    async def chat():
+        async def events():
+            for _ in range(200):
+                yield b'data: {"choices": [{"delta": {"content": "word "}}]}\n\n'
+                await asyncio.sleep(0.02)
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    port, sock = free_port(), sock_dir / "g.sock"
+    config = parse_config(
+        {
+            "agent": {"model": "acme:x"},
+            "gateway": {
+                "audit": {"path": str(tmp_path)},
+                "upstreams": {"acme": {"url": f"http://127.0.0.1:{port}", "requires_key": False}},
+            },
+        },
+        base_dir=tmp_path,
+    ).config
+    app = create_app(config)
+    with ServerThread(upstream, port=port), ServerThread(app, uds=str(sock)):
+        with httpx.Client(transport=httpx.HTTPTransport(uds=str(sock))) as c:
+            with c.stream("POST", "http://g/llm/acme/chat/completions", json={"p": "x" * 400}) as r:
+                next(r.iter_bytes())
+        deadline = time.monotonic() + 5
+        while not app.state.budget.total_tokens and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert app.state.budget.total_tokens > 100
+    assert "llm.request" in (tmp_path / "gateway.jsonl").read_text()
+
+
+async def test_embeddings_are_not_counted_as_written_text(tmp_path):
+    from saf.gateway import create_app
+
+    reply = {
+        "data": [{"object": "embedding", "index": 0, "embedding": "A" * 8192}],
+        "usage": {"prompt_tokens": 5, "total_tokens": 5},
+    }
+    config = parse_config(
+        {
+            "agent": {"model": "acme:x"},
+            "gateway": {
+                "audit": {"sink": "none"},
+                "upstreams": {"acme": {"url": "http://up", "requires_key": False}},
+            },
+        },
+        base_dir=tmp_path,
+    ).config
+    upstream = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    app = create_app(config, transport=upstream)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://g") as c:
+        r = await c.post("/llm/acme/embeddings", json={"input": "hi"})
+    assert r.status_code == 200 and app.state.budget.total_tokens == 5
+
+
+# ---- sandbox output ---------------------------------------------------------
+
+
+def test_demux_keeps_the_start_of_each_stream():
+    raw = b"".join(
+        bytes([stream, 0, 0, 0]) + len(data).to_bytes(4, "big") + data
+        for stream, data in [(1, b"first "), (2, b"oops"), (1, b"second"), (1, b"")]
+    )
+    for size in (1, 3, 7, len(raw)):  # frames can be split anywhere
+        out = Demux(limit=8)
+        for i in range(0, len(raw), size):
+            out.feed(raw[i : i + size])
+        assert (out.text(1), out.cut[1]) == ("first se", True)
+        assert (out.text(2), out.cut[2]) == ("oops", False)
+
+
+@requires_docker
+async def test_large_output_keeps_its_start_and_says_it_was_cut(tmp_path):
+    config = compose_config(
+        tmp_path, sandbox={"allow_runc": True, "runtime": "runc", "limits": {"output": "64KiB"}}
+    )
+    backend = DockerEngineBackend(config.sandbox, "/var/run/docker.sock")
+    script = tmp_path / "s"
+    script.mkdir(mode=0o755)
+    code = "print('FIRST')\nfor i in range(60000): print('x' * 20, i)\n"
+    (script / "main.py").write_text(code)
+    os.chmod(tmp_path, 0o755)
+    result = await backend.run(script, [])
+    assert result.stdout.startswith("FIRST\n") and len(result.stdout) == 64 * 1024
+    assert result.stdout_truncated and result.exit_code == 0
+    (script / "main.py").write_text("import sys; print('out'); print('err', file=sys.stderr)")
+    result = await backend.run(script, [])
+    assert (result.stdout, result.stderr, result.stdout_truncated) == ("out\n", "err\n", False)
+
+
+# ---- failures people should hear about --------------------------------------
+
+
+async def test_a_sandbox_that_cannot_start_is_reported_and_logged(tmp_path):
+    class Broken:
+        def describe(self):
+            return {}
+
+        async def prepare(self):
+            pass
+
+        async def run(self, *_):
+            raise SandboxUnavailable("cannot create sandbox: no space in /srv/secret-path")
+
+    config = compose_config(tmp_path)
+    app = create_executor(config, Executor(config, backend=Broken()))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://e") as c:
+        r = await c.post("/jobs", json={"code": "1", "session_id": "s1"})
+    assert r.status_code == 503 and "could not start" in r.json()["error"]
+    assert "secret-path" not in r.text  # the agent sees no details
+    record = json.loads((tmp_path / "audit" / "executor.jsonl").read_text().splitlines()[-1])
+    assert record["event"] == "job.failed" and "no space" in record["error"]
+    assert record["session_id"] == "s1"
+
+
+def test_up_checks_for_gvisor_before_building(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from saf import cli
+    from saf.sandbox import docker
+
+    async def only_runc(*_):
+        return ["runc"]
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(docker, "docker_runtimes", only_runc)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"profile": "compose", "agent": MODEL, "sandbox": True}))
+    result = CliRunner().invoke(cli.app, ["up", str(path)])
+    assert result.exit_code == 1
+    assert "gVisor is required" in result.output and "allow_runc" in result.output
+    assert not (tmp_path / ".saf").exists()

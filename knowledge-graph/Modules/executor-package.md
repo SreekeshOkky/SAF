@@ -9,6 +9,7 @@ depends_on:
   - "[[executor-app]]"
 tested_by:
   - "[[test_agent]]"
+  - "[[test_compose]]"
 ---
 
 Re-exports `Executor`, `Job` and `create_app` from [[executor-app]].

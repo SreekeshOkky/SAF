@@ -37,23 +37,44 @@ def split_image(image: str) -> tuple[str, str]:
     return name, tag
 
 
-def demux(raw: bytes, limit: int) -> tuple[str, str, bool, bool]:
-    """Split Docker's multiplexed log stream into capped stdout and stderr."""
-    out, err = bytearray(), bytearray()
-    cut = {1: False, 2: False}
-    pos = 0
-    while pos + 8 <= len(raw):
-        stream, size = raw[pos], struct.unpack(">I", raw[pos + 4 : pos + 8])[0]
-        payload = raw[pos + 8 : pos + 8 + size]
-        pos += 8 + size
-        target = out if stream == 1 else err
-        key = 1 if stream == 1 else 2
-        room = limit - len(target)
-        if room > 0:
-            target.extend(payload[:room])
-        if len(payload) > room:
-            cut[key] = True
-    return out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), cut[1], cut[2]
+class Demux:
+    """Splits Docker's multiplexed output into stdout and stderr as it arrives, keeping
+    the first ``limit`` bytes of each."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.kept = {1: bytearray(), 2: bytearray()}
+        self.cut = {1: False, 2: False}
+        self._head = b""  # part of an 8-byte frame header
+        self._key = 1
+        self._left = 0  # bytes of the current frame still to come
+
+    def feed(self, data: bytes) -> None:
+        while data:
+            if self._left == 0:
+                need = 8 - len(self._head)
+                self._head, data = self._head + data[:need], data[need:]
+                if len(self._head) < 8:
+                    return
+                self._key = 1 if self._head[0] == 1 else 2
+                self._left = struct.unpack(">I", self._head[4:])[0]
+                self._head = b""
+                continue
+            payload, data = data[: self._left], data[self._left :]
+            self._left -= len(payload)
+            kept = self.kept[self._key]
+            room = self.limit - len(kept)
+            kept.extend(payload[:room])
+            if len(payload) > room:
+                self.cut[self._key] = True
+
+    def text(self, key: int) -> str:
+        return self.kept[key].decode("utf-8", "replace")
+
+
+async def _pump(attached: httpx.Response, output: Demux) -> None:
+    async for chunk in attached.aiter_raw():
+        output.feed(chunk)
 
 
 class DockerEngineBackend:
@@ -112,35 +133,52 @@ class DockerEngineBackend:
             if created.status_code != 201:
                 raise SandboxUnavailable(f"cannot create sandbox: {created.text}")
             cid = created.json()["Id"]
+            output = Demux(lim.output)
             try:
-                r = await client.post(f"/containers/{cid}/start")
-                if r.status_code not in (204, 304):
-                    raise SandboxUnavailable(f"cannot start sandbox: {r.text}")
-                timed_out = False
-                try:
-                    waited = await asyncio.wait_for(
-                        client.post(f"/containers/{cid}/wait"), timeout=lim.timeout + 15
-                    )
-                    exit_code = int(waited.json().get("StatusCode", -1))
-                except (TimeoutError, httpx.TimeoutException):
-                    timed_out = True
-                    await client.post(f"/containers/{cid}/kill")
-                    exit_code = -1
-                logs = await client.get(
-                    f"/containers/{cid}/logs", params={"stdout": "1", "stderr": "1"}
-                )
-                out, err, out_cut, err_cut = demux(logs.content, lim.output)
+                # Attached before the start, so nothing is missed. The container's log is no
+                # substitute: it is capped, and drops its oldest lines when it is full.
+                async with client.stream(
+                    "POST",
+                    f"/containers/{cid}/attach",
+                    params={"stream": "1", "stdout": "1", "stderr": "1"},
+                ) as attached:
+                    if attached.status_code != 200:
+                        await attached.aread()
+                        raise SandboxUnavailable(f"cannot attach to sandbox: {attached.text}")
+                    reader = asyncio.create_task(_pump(attached, output))
+                    try:
+                        exit_code, timed_out = await self._start_and_wait(client, cid)
+                        try:  # the stream ends with the container
+                            await asyncio.wait_for(reader, timeout=10)
+                        except (TimeoutError, httpx.HTTPError):
+                            output.cut[1] = output.cut[2] = True  # some may be missing
+                    finally:
+                        reader.cancel()
+                        await asyncio.gather(reader, return_exceptions=True)
             finally:
                 await client.delete(f"/containers/{cid}", params={"force": "1"})
         return RunResult(
             exit_code=exit_code,
-            stdout=out,
-            stderr=err,
-            stdout_truncated=out_cut,
-            stderr_truncated=err_cut,
+            stdout=output.text(1),
+            stderr=output.text(2),
+            stdout_truncated=output.cut[1],
+            stderr_truncated=output.cut[2],
             timed_out=timed_out or exit_code == 124,
             duration_ms=round((time.monotonic() - started) * 1000),
         )
+
+    async def _start_and_wait(self, client: httpx.AsyncClient, cid: str) -> tuple[int, bool]:
+        r = await client.post(f"/containers/{cid}/start")
+        if r.status_code not in (204, 304):
+            raise SandboxUnavailable(f"cannot start sandbox: {r.text}")
+        try:
+            waited = await asyncio.wait_for(
+                client.post(f"/containers/{cid}/wait"), timeout=self.config.limits.timeout + 15
+            )
+            return int(waited.json().get("StatusCode", -1)), False
+        except (TimeoutError, httpx.TimeoutException):
+            await client.post(f"/containers/{cid}/kill")
+            return -1, True
 
     def describe(self) -> dict[str, object]:
         return {

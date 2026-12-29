@@ -16,7 +16,7 @@ from saf.executor import Executor, create_app
 from saf.providers import PLACEHOLDER_KEY
 from saf.runtime import filtered_env
 
-from .conftest import ServerThread, requires_bwrap
+from .conftest import ServerThread, free_port, requires_bwrap
 
 
 def test_providers_point_at_the_gateway(tmp_path):
@@ -164,3 +164,46 @@ def test_unknown_provider_without_upstream_is_a_config_error():
 
     with pytest.raises(ConfigError, match="gateway.upstreams"):
         parse_config({"agent": {"model": "acme:x"}}, check_credentials=False)
+
+
+@pytest.mark.parametrize("provider", ["groq", "mistral"])
+async def test_optional_providers_answer_through_the_gateway(tmp_path, sock_dir, provider):
+    """Their SDKs differ in the HTTP client they accept, so run a real call."""
+    from fastapi import FastAPI, Request
+
+    from saf.agent.builder import CURRENT_SESSION, build_agent
+    from saf.gateway import create_app
+
+    upstream, seen = FastAPI(), []
+
+    @upstream.post("/{path:path}")
+    async def chat(path: str, request: Request):
+        seen.append(request.headers.get("authorization"))
+        message = {"role": "assistant", "content": "hello"}
+        return {
+            "id": "1",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        }
+
+    port, sock = free_port(), sock_dir / "g.sock"
+    config = parse_config(
+        {
+            "agent": {"model": f"{provider}:m"},
+            "gateway": {
+                "audit": {"sink": "none"},
+                "upstreams": {provider: {"url": f"http://127.0.0.1:{port}"}},
+            },
+        },
+        base_dir=tmp_path,
+        check_credentials=False,
+    ).config
+    gateway = create_app(config, keys={provider: "real-key"})
+    CURRENT_SESSION.set("s1")
+    with ServerThread(upstream, port=port), ServerThread(gateway, uds=str(sock)):
+        result = await build_agent(config, sock).run("hi")
+    assert result.output == "hello" and seen == ["Bearer real-key"]
+    assert gateway.state.budget.snapshot("s1")["session_tokens"] == 5  # the session was tagged

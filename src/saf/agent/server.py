@@ -52,9 +52,11 @@ def create_app(
     egress_socket: Path | None = None,
     agent: Agent[Any, Any] | None = None,
     max_sessions: int = 1000,
-    idle_timeout: float = 3600.0,
+    idle_timeout: float | None = None,
 ) -> FastAPI:
     agent = agent or build_agent(config, gateway_socket, executor_socket)
+    wait = config.approvals.timeout
+    idle_timeout = config.session_idle if idle_timeout is None else idle_timeout
     sessions: dict[str, Session] = {}
 
     def evict() -> None:
@@ -112,15 +114,15 @@ def create_app(
             except ModelHTTPError as e:
                 if e.status_code == 429 and "saf_budget_exceeded" in str(e.body):
                     return JSONResponse({"error": "the session's budget is used up"}, 429)
-                return JSONResponse({"error": f"{type(e).__name__}: {e}"}, 502)
+                return JSONResponse({"error": turns.explain(e)}, 502)
             except Exception as e:  # report the failure; keep the session
-                return JSONResponse({"error": f"{type(e).__name__}: {e}"}, 502)
+                return JSONResponse({"error": turns.explain(e)}, 502)
             session.last_used = time.monotonic()
         return reply
 
     @app.post("/sessions/{sid}/messages")
     async def message(sid: str, body: Message):
-        return await run_turn(sid, lambda turn: turns.send(agent, turn, body.prompt))
+        return await run_turn(sid, lambda turn: turns.send(agent, turn, body.prompt, wait))
 
     @app.post("/sessions/{sid}/approvals")
     async def approvals(sid: str, body: Decisions):

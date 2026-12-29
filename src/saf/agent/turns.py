@@ -6,10 +6,12 @@ The caller shows those calls, collects yes or no for each, and resumes.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage
 from pydantic_core import to_jsonable_python
 
@@ -23,6 +25,27 @@ class Turn:
     history: list[ModelMessage] = field(default_factory=list)
     pending: list[dict[str, Any]] = field(default_factory=list)
     start: int = 0  # length of ``history`` before the current turn's prompt
+    asked: float = 0.0  # when the pending calls were shown (``time.monotonic``)
+
+    def roll_back(self) -> None:
+        """Forget the current turn, so the session can take a new prompt."""
+        self.history = self.history[: self.start]
+        self.pending = []
+
+
+def explain(e: BaseException) -> str:
+    """A failure in one line, for the person."""
+    if isinstance(e, ModelHTTPError):
+        inner = e.body.get("error", e.body) if isinstance(e.body, dict) else e.body
+        why = inner.get("message") if isinstance(inner, dict) else inner
+        why = str(why)[:500] if why else ""
+        text = f"the model provider answered {e.status_code} for {e.model_name}"
+        text += f": {why}" if why else ""
+        if e.status_code in (401, 403):
+            text += ". Check the API key the gateway uses (`saf validate` shows where it is read)"
+    else:
+        text = f"{type(e).__name__}: {e}"
+    return " ".join(text.split())
 
 
 def _usage(result: Any) -> dict[str, int]:
@@ -35,9 +58,13 @@ def _usage(result: Any) -> dict[str, int]:
 
 
 def _finish(turn: Turn, result: Any) -> dict[str, Any]:
-    turn.history = result.all_messages()
     output = result.output
+    if isinstance(output, DeferredToolRequests) and not output.approvals:
+        turn.roll_back()
+        raise TurnStateError("a tool waits for an outside answer, which SAF does not support")
+    turn.history = result.all_messages()
     if isinstance(output, DeferredToolRequests):
+        turn.asked = time.monotonic()
         turn.pending = [
             {"id": call.tool_call_id, "tool": call.tool_name, "args": call.args_as_dict()}
             for call in output.approvals
@@ -47,7 +74,17 @@ def _finish(turn: Turn, result: Any) -> dict[str, Any]:
     return {"status": "done", "output": to_jsonable_python(output), "usage": _usage(result)}
 
 
-async def send(agent: Agent[Any, Any], turn: Turn, prompt: str) -> dict[str, Any]:
+async def send(
+    agent: Agent[Any, Any], turn: Turn, prompt: str, approval_timeout: float | None = None
+) -> dict[str, Any]:
+    """Start a turn. One left waiting for longer than ``approval_timeout`` is dropped first:
+    its approvals have expired, so nothing else could end it."""
+    if (
+        turn.pending
+        and approval_timeout is not None
+        and time.monotonic() - turn.asked >= approval_timeout
+    ):
+        turn.roll_back()
     if turn.pending:
         raise TurnStateError("answer the pending approvals first")
     turn.start = len(turn.history)
@@ -72,7 +109,6 @@ async def answer(agent: Agent[Any, Any], turn: Turn, decisions: dict[str, bool])
     except BaseException:
         # Roll the whole turn back, so the session can take a new prompt. Tools that
         # were approved may already have run; the history no longer shows them.
-        turn.history = turn.history[: turn.start]
-        turn.pending = []
+        turn.roll_back()
         raise
     return _finish(turn, result)

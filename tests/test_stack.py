@@ -506,9 +506,11 @@ def test_executor_cannot_mount_host_paths_through_links(stack):
         b = create_body(cfg.sandbox, "runsc", Path(JOBS) / "inner", [])
         r = d.post("/containers/create", params={"name": "saf-sbx-inner1"}, json=b)
         cid = r.json()["Id"]
-        d.post(f"/containers/{cid}/start")
-        d.post(f"/containers/{cid}/wait")
-        logs = d.get(f"/containers/{cid}/logs", params={"stdout": "1", "stderr": "1"}).content
+        out = {"stream": "1", "stdout": "1", "stderr": "1"}
+        with d.stream("POST", f"/containers/{cid}/attach", params=out) as attached:
+            d.post(f"/containers/{cid}/start")
+            d.post(f"/containers/{cid}/wait")
+            logs = attached.read()
         d.delete(f"/containers/{cid}", params={"force": "1"})
         print("inner-link-copied", int(b"hostroot" in logs))
         print("inner-main-ran", int(b"main.py" in logs))

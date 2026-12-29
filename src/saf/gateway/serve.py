@@ -34,7 +34,11 @@ async def serve_gateway(
             sock.unlink()
     # The client API creates sessions and records approvals; the model and tool
     # endpoints accept only those sessions and run approved tools only as approved.
-    state = SessionState(enforce=True, approval_timeout=config.approvals.timeout)
+    state = SessionState(
+        enforce=True,
+        approval_timeout=config.approvals.timeout,
+        idle_timeout=config.session_idle,
+    )
     llm_app = create_app(config, state=state)
     audit = llm_app.state.audit
     token = config.gateway.client_token.resolve() if config.gateway.client_token else None

@@ -42,7 +42,7 @@ async def chat_loop(config: SAFConfig, gateway_socket: Path, executor_socket: Pa
         try:
             output = await _turn(agent, turn, prompt)
         except Exception as e:  # show the error and keep the session
-            print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"error: {turns.explain(e)}", file=sys.stderr)
             turn.pending = []
             continue
         print(f"agent> {output}")

@@ -89,6 +89,15 @@ class Executor:
                 ]
                 _make_readable(work)
                 result = await self.backend.run(script_dir, mounts)
+            except Exception as e:
+                self.audit.write(
+                    "job.failed",
+                    job_id=job.job_id,
+                    session_id=job.session_id,
+                    code_sha256=hashlib.sha256(job.code.encode()).hexdigest(),
+                    error=f"{type(e).__name__}: {e}"[:500],
+                )
+                raise
             finally:
                 shutil.rmtree(work, ignore_errors=True)
 
@@ -132,5 +141,14 @@ def create_app(config: SAFConfig, executor: Executor | None = None) -> FastAPI:
             return JSONResponse({"error": str(e)}, 400)
         except OSError as e:  # staging a mount failed (permissions, disk full, ...)
             return JSONResponse({"error": f"could not stage the sandbox inputs: {e}"}, 400)
+        except Exception as e:  # Docker refused, is down, or the sandbox can't start
+            # The details can hold host names and paths, so they go to the audit log only.
+            return JSONResponse(
+                {
+                    "error": f"the sandbox could not start ({type(e).__name__}); "
+                    "the executor's audit log has the reason"
+                },
+                503,
+            )
 
     return app

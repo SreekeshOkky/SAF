@@ -160,6 +160,22 @@ def _unavailable(name: str, ref) -> list[tuple]:
     return [(name, ref)] if ref is not None and not ref.is_available() else []
 
 
+def _require_sandbox_runtime(config) -> None:
+    """Stop before building anything when Docker can't run the sandboxes this config needs."""
+    if not config.needs_executor:
+        return
+    from .sandbox.docker import SandboxUnavailable, choose_runtime, docker_runtimes
+
+    if shutil.which("docker") is None:
+        typer.secho("error: the docker CLI is not installed", fg="red", err=True)
+        raise typer.Exit(1)
+    try:
+        choose_runtime(config.sandbox, asyncio.run(docker_runtimes()), config.profile)
+    except SandboxUnavailable as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
+
+
 def _stop_if_missing(missing: list[tuple]) -> None:
     if missing:
         names = ", ".join(f"{name} ({ref.describe()})" for name, ref in missing)
@@ -241,6 +257,7 @@ def up(
 
     config = _compose_config(path)
     _require_credentials(config)
+    _require_sandbox_runtime(config)
     try:
         rendered = render(config, yaml.safe_load(path.read_text()))
     except ValueError as e:
@@ -407,12 +424,19 @@ def agent_worker(
     prompt: str | None = typer.Option(None),
 ):
     from .agent.session import chat_loop, one_shot
+    from .agent.turns import explain
 
     config = _load(path, check_credentials=False)  # the agent has no keys, by design
-    if prompt is not None:
-        asyncio.run(one_shot(config, gateway_socket, executor_socket, prompt))
-    else:
-        asyncio.run(chat_loop(config, gateway_socket, executor_socket))
+    try:
+        if prompt is not None:
+            asyncio.run(one_shot(config, gateway_socket, executor_socket, prompt))
+        else:
+            asyncio.run(chat_loop(config, gateway_socket, executor_socket))
+    except Exception as e:
+        if os.environ.get("SAF_DEBUG"):
+            raise
+        typer.secho(f"error: {explain(e)}", fg="red", err=True)
+        raise typer.Exit(1) from e
 
 
 @app.command("gateway-serve", hidden=True)

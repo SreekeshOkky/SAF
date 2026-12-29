@@ -22,6 +22,30 @@ INPUT_KEYS = (
 )
 OUTPUT_KEYS = ("output_tokens", "completion_tokens", "candidatesTokenCount", "thoughtsTokenCount")
 _MAX_BUFFER = 8 * 1024 * 1024
+BYTES_PER_TOKEN = 4  # a common rule of thumb, for replies without a count
+
+
+def _usage_objects(event: Any) -> list[dict[str, Any]]:
+    """Where providers put usage: at the top, or in the message, response or Groq block."""
+    if not isinstance(event, dict):
+        return []
+    holders = [event, *(event.get(k) for k in ("message", "response", "x_groq"))]
+    found = [h.get(k) for h in holders if isinstance(h, dict) for k in ("usage", "usageMetadata")]
+    return [u for u in found if isinstance(u, dict)]
+
+
+def _text_length(value: Any) -> int:
+    """Characters in every string of a reply; counts what the model wrote, and a little more."""
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(_text_length(v) for k, v in value.items() if k not in _NOT_TEXT)
+    if isinstance(value, list):
+        return sum(_text_length(v) for v in value)
+    return 0
+
+
+_NOT_TEXT = ("id", "object", "model", "type", "role", "usage", "system_fingerprint", "obfuscation")
 
 
 class UsageMeter:
@@ -30,6 +54,11 @@ class UsageMeter:
     Providers repeat or grow their counts as a stream goes on (Anthropic sends
     input tokens at the start and the running output count at the end; Gemini
     sends running totals), so the maximum per key is the final count.
+
+    Only the provider's own usage objects are read, never the model's output, which
+    could hold the same names. When a reply has no usage (OpenAI's Chat Completions
+    streams send it only if the client asks) or was cut off before its end, ``finish``
+    estimates the count, so leaving it out does not make a call free.
     """
 
     def __init__(self) -> None:
@@ -37,6 +66,8 @@ class UsageMeter:
         self._pending = b""
         self._body = bytearray()
         self._saw_events = False
+        self._events = 0
+        self._text = 0
 
     def feed(self, chunk: bytes) -> None:
         if len(self._body) < _MAX_BUFFER:
@@ -54,7 +85,12 @@ class UsageMeter:
 
     def _json(self, raw: bytes) -> None:
         try:
-            self._walk(json.loads(raw))
+            data = json.loads(raw)
+            for item in data if isinstance(data, list) else [data]:  # Gemini can send a list
+                for usage in _usage_objects(item):
+                    self._walk(usage)
+                self._events += 1
+                self._text += _text_length(item)
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             pass
 
@@ -73,7 +109,12 @@ class UsageMeter:
             for item in value:
                 self._walk(item)
 
-    def finish(self) -> tuple[int, int]:
+    def finish(
+        self, request_bytes: int = 0, complete: bool = True, writes: bool = True
+    ) -> tuple[int, int]:
+        """Input and output tokens. ``request_bytes`` is the size of the request, used to
+        estimate its tokens; ``complete`` is false if the reply was not read to its end;
+        ``writes`` is false for a model that writes nothing, such as an embedding model."""
         if self._pending:
             self._line(self._pending)
             self._pending = b""
@@ -81,6 +122,12 @@ class UsageMeter:
             self._json(bytes(self._body))
         tokens_in = sum(self.counts.get(k, 0) for k in INPUT_KEYS)
         tokens_out = sum(self.counts.get(k, 0) for k in OUTPUT_KEYS)
+        if not tokens_in:
+            tokens_in = request_bytes // BYTES_PER_TOKEN
+        if writes and (not tokens_out or not complete):
+            # A stream sends about a token per event, or several at a time.
+            events = self._events if self._saw_events else 0
+            tokens_out = max(tokens_out, events, self._text // BYTES_PER_TOKEN)
         return tokens_in, tokens_out
 
 

@@ -7,6 +7,9 @@ source:
   - "tests/test_harness.py"
 tests:
   - "[[agent-builder]]"
+  - "[[agent-gateway-tools]]"
+  - "[[agent-link]]"
+  - "[[agent-server]]"
   - "[[agent-turns]]"
   - "[[approve]]"
   - "[[audit]]"
@@ -17,6 +20,7 @@ tests:
   - "[[gateway-client]]"
   - "[[gateway-github]]"
   - "[[gateway-package]]"
+  - "[[gateway-serve]]"
   - "[[gateway-tools]]"
   - "[[gateway-usage]]"
 ---

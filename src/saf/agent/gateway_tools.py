@@ -1,6 +1,7 @@
 """Tools that run in the gateway (brokered tools and MCP servers), seen from the agent.
 
-The agent lists them from the gateway on first use and calls each one with a
+The agent lists them from the gateway (again every few seconds, because an MCP
+server that was down can come up later) and calls each one with a
 ``POST`` over the gateway's Unix socket. It never holds their credentials or
 connects to an MCP server itself. Tools the gateway marks for approval are
 ``unapproved`` tools here, so a run pauses with a ``DeferredToolRequests``
@@ -9,6 +10,7 @@ output until a person answers.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
@@ -21,6 +23,8 @@ from pydantic_core import SchemaValidator, core_schema
 from ..providers import SESSION_HEADER, TOOL_CALL_HEADER
 from .link import Link
 
+LIST_FOR = 5.0  # seconds a tool list is used before asking the gateway again
+
 _ANY = SchemaValidator(schema=core_schema.dict_schema())
 
 
@@ -31,6 +35,7 @@ class GatewayToolset(AbstractToolset[Any]):
         self.session = session
         self.timeout = timeout
         self._defs: list[dict[str, Any]] | None = None
+        self._listed = 0.0
 
     @property
     def id(self) -> str:
@@ -40,11 +45,16 @@ class GatewayToolset(AbstractToolset[Any]):
         return self.link.client(self.timeout)
 
     async def _load(self) -> list[dict[str, Any]]:
-        if self._defs is None:
-            async with self._client() as client:
-                r = await client.get("/tools")
-            r.raise_for_status()
-            self._defs = r.json()
+        if self._defs is None or time.monotonic() - self._listed > LIST_FOR:
+            try:
+                async with self._client() as client:
+                    r = await client.get("/tools")
+                r.raise_for_status()
+                self._defs = r.json()
+            except (httpx.HTTPError, ValueError):
+                if self._defs is None:
+                    raise
+            self._listed = time.monotonic()
         return self._defs
 
     async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
