@@ -8,6 +8,19 @@ A [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec
 
 `capabilities` takes Pydantic AI's own names, those of the [`pydantic-ai-harness`](https://pydantic.dev/docs/ai/harness/) package (`uv sync --extra harness`), and any an installed package publishes as a `pydantic_ai.capabilities` entry point. An unknown name is an error. A package missing on this machine is an error in the `local` profile and a warning in the others, where the agent runs in the SAF image.
 
+`saf validate` checks the names of capabilities, not their options, so a wrong option shows up only when the agent starts. **`pydantic-ai-harness` 1.0 removed the options it had marked as deprecated**, and an agent whose config still has one no longer starts. The ones most likely to be in a config:
+
+| Capability | Removed option | Use instead |
+| --- | --- | --- |
+| `Shell`, `FileSystem` | `cwd` | `working_dir`, but see below |
+| `FileSystem` | `protected_patterns` | `read_only_patterns` |
+| `SubAgents` | `tool_retries` | `max_retries` |
+| `KeenableSearch` | `num_results` | `max_results` |
+| `Planning` | `cache_ttl` | Nothing. Set caching in `model_settings`, such as `anthropic_cache_messages`. |
+| `RepoContext` | `workspace_dir` | Nothing. The folder comes from the workspace, such as `LocalWorkspace`. |
+
+`cwd` was already ignored before 1.0, while `working_dir` takes effect: in the `local` profile it lets the model work on your machine, outside the sandbox. `Freehand`, new in 1.1, gives the model a single `shell` tool and does the same when it has a `working_dir`. `saf validate` warns about both.
+
 `model` must name its provider, for example `anthropic:claude-sonnet-5-5`, `openai:gpt-5`, `google:gemini-3-pro`, `zai:glm-4.6` or `ollama:llama3.2`. SAF points that provider at the gateway. The README's [Supported models](../README.md#supported-models) table lists the built-in providers and their key variables. A provider that Pydantic AI doesn't know is reached through its OpenAI-compatible API once you add it under `gateway.upstreams`. Bedrock and Vertex AI are not supported yet, because they use cloud signing instead of an API key.
 
 ## `name`
