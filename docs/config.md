@@ -233,14 +233,14 @@ tracing:
 | --- | --- | --- |
 | `endpoint` | | The collector's OTLP/HTTP address. A path is used as given; without one, `/v1/traces` is added. |
 | `headers` | none | Headers for the collector, each a secret reference. Only the gateway reads them. |
-| `content` | `false` | Also record prompts, answers, and what tools were given and returned. They then leave your machine for the collector. |
+| `content` | `false` | Also record prompts, answers, what tools were given and returned, and the text of errors. Without it a failed call shows only the kind of error; the audit log has the text. A value over 32,000 characters is shortened, the oldest messages first. They then leave your machine for the collector. |
 
 One trace covers one step of a session (a message, or the answers to approvals), with spans from two services:
 
-- `saf-gateway`: the turn, and what the gateway did itself, with the same fields as the audit log. The agent can't change or hide these.
+- `saf-gateway`: the turn, and what the gateway did itself, including model calls, tools, approvals and outbound connections, with the same fields as the audit log. The agent can't change or hide these.
 - `saf-agent`: the agent's own view, sent through the gateway. A compromised agent could make these up.
 
-Every span has `saf.session`, so you can find all the turns of a session. In the local profile there is no client API, so a trace starts with the agent's run. What happens inside a sandbox isn't traced; the span of the `run_python` call shows how long it took. A `traceparent` header on a client API request puts the turn in your own trace. When the collector is down, turns go on and the spans are lost; the audit log notes `trace.error` at most once a minute.
+Every span has `saf.session`, so you can find all the turns of a session. Outbound connections (`gateway egress.connect` and `egress.denied`) are the exception: they pass through the agent's proxy, which doesn't know the session, so each is a trace of its own. In the local profile there is no client API, so a trace starts with the agent's run. What happens inside a sandbox isn't traced; the span of the `run_python` call shows how long it took. A `traceparent` header on a client API request puts the turn in your own trace. When the collector is down, turns go on and the spans are lost; the audit log notes `trace.error` at most once a minute.
 
 In the `compose` and `cluster` profiles, `localhost` is the gateway's container. For a collector on your machine, use `http://host.docker.internal:4318` and `compose.extra_hosts: ["host.docker.internal:host-gateway"]`.
 
@@ -291,7 +291,7 @@ Settings for `saf up`. All optional.
 | `memory` | `512m` | Memory limit for each SAF service container. |
 | `pids` | `256` | Process limit for each SAF service container. |
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
-| `logs.max_size`, `logs.max_files` | `10MiB`, `3` | How much Docker keeps of what each container prints (`saf logs`). `logs: false` leaves it to your Docker daemon's settings, for example when it sends logs elsewhere. |
+| `logs.max_size`, `logs.max_files` | `10MiB`, `3` | How much Docker keeps of what each container prints (`saf logs`). `max_size` is at least 10,000 bytes. `logs: false` leaves it to your Docker daemon's settings, for example when it sends logs elsewhere. |
 | `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
 | `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 

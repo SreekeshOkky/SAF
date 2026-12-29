@@ -546,6 +546,13 @@ class ContainerLogs(_Strict):
     def _size(cls, v: Any) -> int:
         return parse_size(v)
 
+    @field_validator("max_size")
+    @classmethod
+    def _large_enough(cls, v: int) -> int:
+        if v < 10_000:  # Docker refuses to start a container with 0 or less
+            raise ValueError("max_size must be at least 10,000")
+        return v
+
 
 class ComposeConfig(_Strict):
     """Settings for ``saf up`` (the ``compose`` profile)."""

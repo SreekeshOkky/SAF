@@ -15,6 +15,8 @@ tests:
   - "[[fake_collector]]"
   - "[[gateway-app]]"
   - "[[gateway-client]]"
+  - "[[gateway-egress]]"
+  - "[[gateway-github]]"
   - "[[gateway-tools]]"
   - "[[providers]]"
   - "[[tracing]]"

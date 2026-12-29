@@ -10,6 +10,7 @@ depends_on:
 tested_by:
   - "[[test_harness]]"
   - "[[test_registry_graph]]"
+  - "[[test_tracing]]"
 ---
 
 Runs GitHub calls with a token the agent never sees. Each call is checked against the allowed scopes and repositories before anything is sent. Dot segments are refused in repository names and file paths because the HTTP client would collapse them into another repository, and search queries may not name repositories or owners.
