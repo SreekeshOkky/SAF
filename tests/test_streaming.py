@@ -199,7 +199,7 @@ async def test_text_parts_of_one_answer_are_one_block(capsys):
 
     await _stream_to(emit)(RunContext(deps=None, model=model, usage=RunUsage()), events())
     assert seen == ["start", "text", "text", "start", "text"]
-    printer.finish("Three.")
+    printer.finish({"output": "Three."})
     assert capsys.readouterr().out == "agent> One. Two.\nagent> Three.\n"
 
 
@@ -301,7 +301,7 @@ def test_the_terminal_client_shows_each_part_once(tmp_path, sock_dir, monkeypatc
         client = StackClient(s.config)
         printer = Printer("agent> ")
         reply = client.turn(s.sid, "hi", printer)
-        printer.finish(reply["output"])
+        printer.finish(reply)
     assert capsys.readouterr().out == f"agent> Let me check.\nagent> {reply['output']}\n"
 
 
@@ -316,20 +316,20 @@ def test_the_model_cannot_send_terminal_codes_before_the_approval_prompt(capsys)
     assert out == shown and err == "[tool: x\\u001b[2J]\n"
     p.event("start", {})
     p.event("text", {"text": "a\x1bb"})
-    p.finish("a\x1bb")  # still known to be on the screen
+    p.finish({"output": "a\x1bb"})  # still known to be on the screen
     assert capsys.readouterr().out == "a\\u001bb\n"
 
 
 def test_printer_adds_what_was_not_streamed(capsys):
     p = Printer("agent> ")
     p.event("tool", {"tool": "run_python"})
-    p.finish({"answer": 1})  # structured output has no text to stream
+    p.finish({"output": {"answer": 1}})  # structured output has no text to stream
     p.event("start", {})
     p.event("text", {"text": "bad"})
     p.event("retry", {})
     p.event("start", {})
     p.event("text", {"text": "good"})
-    p.finish("good")
+    p.finish({"output": "good"})
     out, err = capsys.readouterr()
     assert out == "agent> {'answer': 1}\nagent> bad\nagent> good\n"
     assert err == "[tool: run_python]\n[that answer was rejected; trying again]\n"

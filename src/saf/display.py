@@ -47,14 +47,17 @@ class Printer:
         self.end_line()
         print(f"[{text}]", file=sys.stderr, flush=True)
 
-    def finish(self, output: Any) -> None:
+    def finish(self, reply: dict[str, Any]) -> None:
         """Print the answer, unless it is the block already on the screen."""
+        output = reply["output"]
         self.end_line()
         if not self.block or str(output).strip() != self.block.strip():
             # A script gets the answer as it is.
             text = visible(str(output), _KEEP) if sys.stdout.isatty() else output
             print(f"{self.prefix}{text}", flush=True)
         self.block = ""
+        if reply.get("shortened"):
+            self.note("this chat is long, so its older messages were shortened for the model")
 
     def _write(self, text: str) -> None:
         if text:

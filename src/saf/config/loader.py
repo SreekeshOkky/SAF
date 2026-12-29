@@ -14,6 +14,8 @@ from ..providers import UNSUPPORTED_PROVIDERS, canonical_provider, provider_of
 from .models import SAFConfig
 from .secrets import SecretRef, find_literal_secrets
 
+MIN_HISTORY = 10_000  # tokens; a lower ``history.max_tokens`` gets a warning
+
 
 class ConfigError(Exception):
     """The config file cannot be used. The message is meant for people."""
@@ -155,6 +157,13 @@ def parse_config(
         report.warnings.append(
             f"credential for {config.provider!r} ({cred.describe()}) is not available right now; "
             "the gateway will fail to start until it is"
+        )
+
+    if config.history is not None and (config.history.max_tokens or MIN_HISTORY) < MIN_HISTORY:
+        report.warnings.append(
+            f"history.max_tokens is {config.history.max_tokens}. It counts the instructions and "
+            "tool definitions as well, often several thousand tokens, so the agent may lose tool "
+            f"results it still needs. Use {MIN_HISTORY} or more"
         )
 
     if check_mounts and config.needs_executor and config.sandbox:

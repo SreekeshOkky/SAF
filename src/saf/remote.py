@@ -87,9 +87,12 @@ class StackClient:
         """Send a prompt; ask the person about any tool calls that wait for approval."""
         reply = self.send(session, prompt, printer)
         self.show_files(session, reply)
+        shortened = reply.get("shortened", False)
         while reply.get("status") == "needs_approval":
             reply = self.approve(session, ask(reply["approvals"]), printer)
             self.show_files(session, reply)
+            shortened = shortened or reply.get("shortened", False)
+        reply["shortened"] = shortened  # in any step of the turn
         return reply
 
     def show_files(self, session: str, reply: Any) -> None:
@@ -116,7 +119,7 @@ def run_once(config: SAFConfig, prompt: str, stream: bool = True) -> int:
     try:
         printer = Printer()
         reply = client.turn(session, prompt, printer if live(stream) else None)
-        printer.finish(reply["output"])
+        printer.finish(reply)
     except (httpx.HTTPError, RuntimeError) as e:
         print(f"error: {visible(str(e))}", file=sys.stderr)
         return 1
@@ -152,7 +155,7 @@ def chat(config: SAFConfig, stream: bool = True) -> int:
             try:
                 printer = Printer("agent> ")
                 reply = client.turn(session, prompt, printer if live(stream) else None)
-                printer.finish(reply["output"])
+                printer.finish(reply)
             except (httpx.HTTPError, RuntimeError) as e:
                 print(f"error: {visible(str(e))}", file=sys.stderr)
     finally:
