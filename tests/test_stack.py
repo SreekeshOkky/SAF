@@ -665,9 +665,11 @@ def test_up_again_applies_a_config_change_and_nothing_else(stack):
         argv = ["docker", "inspect", "--format", "{{.Id}}", *map(stack.container, names)]
         return subprocess.run(argv, capture_output=True, text=True, check=True).stdout.split()
 
-    before = ids()
-    up = _saf("up", "config.yaml", cwd=stack.root)
-    assert up.returncode == 0, up.stderr[-2000:]
+    # The first time may replace them all: another suite's stack can have rebuilt the image.
+    for _ in range(2):
+        before = ids()
+        up = _saf("up", "config.yaml", cwd=stack.root)
+        assert up.returncode == 0, up.stderr[-2000:]
     assert ids() == before
 
     path = stack.root / "config.yaml"
