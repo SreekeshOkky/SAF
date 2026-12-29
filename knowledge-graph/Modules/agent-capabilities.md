@@ -10,7 +10,7 @@ tested_by:
   - "[[test_capabilities]]"
 ---
 
-Pydantic AI knows only its own capabilities by name. This module offers it the ones in `pydantic-ai-harness` and any that installed packages publish as entry points. Harness names point at their targets as text, because importing every one would fail on extras that are not installed.
+Pydantic AI knows only its own capabilities by name. This module offers it the ones in `pydantic-ai-harness` and any that installed packages publish as entry points. Harness names point at their targets as text, because importing every one would fail on extras that are not installed. Only names are checked: a wrong option, such as one that harness 1.0 removed, passes `saf validate` and fails when the agent is built. `docs/config.md` lists the removed ones.
 
 `check` tells an unknown name from a missing package, which [[config-loader]] reports differently. A name Pydantic AI already uses keeps its meaning.
 

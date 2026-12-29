@@ -8,6 +8,19 @@ A [Pydantic AI agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec
 
 `capabilities` takes Pydantic AI's own names, those of the [`pydantic-ai-harness`](https://pydantic.dev/docs/ai/harness/) package (`uv sync --extra harness`), and any an installed package publishes as a `pydantic_ai.capabilities` entry point. An unknown name is an error. A package missing on this machine is an error in the `local` profile and a warning in the others, where the agent runs in the SAF image.
 
+`saf validate` checks the names of capabilities, not their options, so a wrong option shows up only when the agent starts. **`pydantic-ai-harness` 1.0 removed the options it had marked as deprecated**, and an agent whose config still has one no longer starts. The ones most likely to be in a config:
+
+| Capability | Removed option | Use instead |
+| --- | --- | --- |
+| `Shell`, `FileSystem` | `cwd` | `working_dir`, but see below |
+| `FileSystem` | `protected_patterns` | `read_only_patterns` |
+| `SubAgents` | `tool_retries` | `max_retries` |
+| `KeenableSearch` | `num_results` | `max_results` |
+| `Planning` | `cache_ttl` | Nothing. Set caching in `model_settings`, such as `anthropic_cache_messages`. |
+| `RepoContext` | `workspace_dir` | Nothing. The folder comes from the workspace, such as `LocalWorkspace`. |
+
+`cwd` was already ignored before 1.0, while `working_dir` takes effect: in the `local` profile it lets the model work on your machine, outside the sandbox. `Freehand`, new in 1.1, gives the model a single `shell` tool and does the same when it has a `working_dir`. `saf validate` warns about both.
+
 `model` must name its provider, for example `anthropic:claude-sonnet-5-5`, `openai:gpt-5`, `google:gemini-3-pro`, `zai:glm-4.6` or `ollama:llama3.2`. SAF points that provider at the gateway. The README's [Supported models](../README.md#supported-models) table lists the built-in providers and their key variables. A provider that Pydantic AI doesn't know is reached through its OpenAI-compatible API once you add it under `gateway.upstreams`. Bedrock and Vertex AI are not supported yet, because they use cloud signing instead of an API key.
 
 ## `name`
@@ -292,6 +305,12 @@ Settings for `saf up`. All optional.
 | `pids` | `256` | Process limit for each SAF service container. |
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
 | `logs.max_size`, `logs.max_files` | `10MiB`, `3` | How much Docker keeps of what each container prints (`saf logs`). `max_size` is at least 10,000 bytes. `logs: false` leaves it to your Docker daemon's settings, for example when it sends logs elsewhere. |
+
+**Known issue: `additional privileges requested`.** With some Docker Compose versions, `saf up` can't build the image when the `build_ca` (or `SAF_BUILD_CA_CERT`) file is outside the folder you run it from. It stops with `additional privileges requested: pass "--allow=fs.read=..."`. Of the versions tried, 2.37.0 to 5.6.1 fail, while 2.36.2 and 5.7.0 and later work. Do one of these:
+
+- Update Docker Compose to 5.7.0 or later.
+- Run `saf up` from a folder that contains the certificate, directly or in a subfolder.
+- Turn that check off for one command: `BUILDX_BAKE_ENTITLEMENTS_FS=0 uv run saf up config.yaml`. The check asks before a build reads files outside the current folder.
 | `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
 | `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 
