@@ -86,7 +86,7 @@ sandbox:
 
 Sandboxes have no network, so they can't install anything themselves. `saf up`, `saf run` and `saf chat` install the packages once, on top of `image`, into a local image named `saf-sandbox:<hash>`. A later start reuses it until `image` or `packages` changes. The model is told which packages it has.
 
-- Entries are names with an optional version, from PyPI. URLs, paths and pip options are refused.
+- Entries are names with an optional version, from PyPI. URLs, paths, pip options and conditions (`; sys_platform == ...`) are refused.
 - Only wheels are installed, so installing runs no code from a package. A package without a wheel for the image's Python fails the build.
 - A package without a version gets the newest one at build time and stays there. Pin versions if you need the same ones everywhere. To get newer ones, delete the image with `docker rmi` and start again.
 - Behind a TLS-inspecting proxy, set `compose.build_ca` or `SAF_BUILD_CA_CERT`; this build uses it too.
@@ -218,7 +218,7 @@ Settings for `saf up`. All optional.
 | `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
 | `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 
-`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs, secrets and database data (`.saf/data`, kept by `saf down`) to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
+`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs, secrets and database data (`.saf/data`, kept by `saf down`) to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. That replaces only the services whose config or keys changed; open chats in the `compose` profile end when the agent is replaced. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
 
 ## `cluster`
 

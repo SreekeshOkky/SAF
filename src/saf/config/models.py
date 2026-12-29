@@ -200,6 +200,9 @@ class SandboxConfig(_Strict):
                 ) from e
             if req.url is not None:
                 raise ValueError(f"package {text!r} must come from the package index, not a URL")
+            if req.marker is not None:
+                # pip skips the package where the condition is false, without an error.
+                raise ValueError(f"package {text!r} must not have a condition (the part after `;`)")
             out.append(str(req))
         return sorted(set(out))
 
