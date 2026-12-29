@@ -292,6 +292,12 @@ Settings for `saf up`. All optional.
 | `pids` | `256` | Process limit for each SAF service container. |
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
 | `logs.max_size`, `logs.max_files` | `10MiB`, `3` | How much Docker keeps of what each container prints (`saf logs`). `max_size` is at least 10,000 bytes. `logs: false` leaves it to your Docker daemon's settings, for example when it sends logs elsewhere. |
+
+**Known issue: `additional privileges requested`.** With some Docker Compose versions, `saf up` can't build the image when the `build_ca` (or `SAF_BUILD_CA_CERT`) file is outside the folder you run it from. It stops with `additional privileges requested: pass "--allow=fs.read=..."`. Of the versions tried, 2.37.0 to 5.6.1 fail, while 2.36.2 and 5.7.0 and later work. Do one of these:
+
+- Update Docker Compose to 5.7.0 or later.
+- Run `saf up` from a folder that contains the certificate, directly or in a subfolder.
+- Turn that check off for one command: `BUILDX_BAKE_ENTITLEMENTS_FS=0 uv run saf up config.yaml`. The check asks before a build reads files outside the current folder.
 | `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
 | `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 
