@@ -26,6 +26,12 @@ _SESSION = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 MAX_LISTED = 1000
+BLOCK = 4096
+
+
+def _on_disk(size: int) -> int:
+    """What a file (or a folder, with 0) takes up, so that empty ones are not free."""
+    return max(1, -(-size // BLOCK)) * BLOCK
 
 
 class OutputStore:
@@ -54,11 +60,16 @@ class OutputStore:
         run = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         folder = self.root / session / run
         saved, notes = [], []
+        made = {self.root}
         for name, content in files:
-            if len(content) > room:
+            parents = set((folder / name).parents) - made - set(self.root.parents)
+            needed = _on_disk(len(content)) + len(parents) * BLOCK
+            if needed > room:
                 notes.append(f"{name}: the output folder is full; ask the user to clear it")
                 continue
             path = folder / name
+            made |= parents
+            room -= len(parents) * BLOCK
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 # "x" refuses names that differ only in case, on filesystems that ignore it.
@@ -71,16 +82,17 @@ class OutputStore:
                     path.unlink()
                 notes.append(f"{name}: could not be saved ({e.strerror})")
             else:
-                room -= len(content)
+                room -= _on_disk(len(content))
                 saved.append({"path": f"{run}/{name}", "bytes": len(content)})
         return saved, notes
 
     def _used(self) -> int:
         total = 0
-        for folder, _, names in os.walk(self.root):
+        for folder, folders, names in os.walk(self.root):
+            total += len(folders) * BLOCK
             for name in names:
                 try:
-                    total += os.lstat(os.path.join(folder, name)).st_size
+                    total += _on_disk(os.lstat(os.path.join(folder, name)).st_size)
                 except OSError:
                     pass
         return total

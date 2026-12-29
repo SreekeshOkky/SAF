@@ -21,6 +21,7 @@ OUTPUT_FOLDER = "/tmp/output"
 RUNNER = "saf_run.py"
 MAX_DEPTH = 8
 MAX_NAME = 200  # bytes per folder or file name; most filesystems stop at 255
+MAX_NOTES = 20
 
 
 class Capture:
@@ -93,12 +94,21 @@ class FileChannel:
         room = self.max_bytes * 4 // 3 + self.max_files * 10240 + 65536
         return Capture(limit, self.marker.encode(), room)
 
-    def read(self, extra: bytes) -> tuple[list[tuple[str, bytes]], list[str]]:
-        """The files as ``(name, content)``, and a note for each one that was left out."""
+    def read(self, extra: bytes | bytearray) -> tuple[list[tuple[str, bytes]], list[str]]:
+        """The files as ``(name, content)``, and a note for each one that was left out.
+        Pass the notes through ``cap_notes`` before the model sees them."""
         files: list[tuple[str, bytes]] = []
         notes: list[str] = []
-        left, complete = self.max_bytes, False
-        for line in bytes(extra).split(b"\n"):
+        left, complete, end = self.max_bytes, False, -1
+        # The runner sends one line per file and a last one. Code that forges far more
+        # than that gets no more of our time.
+        for _ in range(self.max_files + 100):
+            if end >= len(extra):
+                break
+            start = end + 1
+            end = extra.find(b"\n", start)
+            end = len(extra) if end < 0 else end
+            line = extra[start:end]  # one at a time: a copy of them all would double the memory
             try:
                 item = json.loads(line)
                 if item.get("end") is True:
@@ -132,6 +142,13 @@ def safe_name(name: object) -> bool:
         )
     except UnicodeEncodeError:  # half of a surrogate pair
         return False
+
+
+def cap_notes(notes: list[str]) -> list[str]:
+    """At most ``MAX_NOTES`` short lines. The sandbox decides how many there are and what
+    names are in them, and they go to the model, past ``limits.output``."""
+    kept = [n if len(n) <= 300 else n[:297] + "..." for n in notes[:MAX_NOTES]]
+    return kept + ([f"and {len(notes) - MAX_NOTES} more"] if len(notes) > MAX_NOTES else [])
 
 
 def _printable(text: str) -> str:

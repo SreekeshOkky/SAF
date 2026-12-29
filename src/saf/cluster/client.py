@@ -106,16 +106,24 @@ def create_cluster_client_app(
                 "expired": expired,
             }
             before = outputs.list(sid) if outputs else []
+
+            def failed(data: Any, status: int) -> JSONResponse:
+                """Runs from before the failure may have left files; name them here, as no
+                later reply will."""
+                if outputs is not None and isinstance(data, dict):
+                    data = {**data, "files": outputs.new_since(sid, before)}
+                return JSONResponse(data, status)
+
             try:
                 status, data = await ask_agent(agents, "/turn", json.dumps(payload).encode(), emit)
             except httpx.HTTPError as e:
                 await roll_back()
                 audit.write("client.error", session=sid, error=type(e).__name__)
-                return JSONResponse({"error": "no agent node is reachable"}, 502)
+                return failed({"error": "no agent node is reachable"}, 502)
             if status != 200:
                 await roll_back()
                 audit.write("client.request", session=sid, status=status)
-                return JSONResponse(data, status)
+                return failed(data, status)
             try:
                 reply, new_history = data["reply"], data["history"]
                 new_pending = data.get("pending") or []
@@ -125,7 +133,7 @@ def create_cluster_client_app(
             except (KeyError, TypeError, ValueError, AssertionError):
                 await roll_back()
                 audit.write("client.error", session=sid, error="bad agent reply")
-                return JSONResponse({"error": "the agent node sent a malformed reply"}, 502)
+                return failed({"error": "the agent node sent a malformed reply"}, 502)
             await state.save(sid, new_history.encode(), new_pending, new_start)
             if reply.get("status") == "needs_approval":
                 await state.expect(sid, new_pending)

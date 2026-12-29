@@ -178,14 +178,57 @@ def parse_config(
     return report
 
 
+_SYSTEM_FOLDERS = tuple(
+    f"/{name}/" for name in ("bin", "boot", "dev", "etc", "lib", "proc", "sbin", "sys", "usr")
+)
+
+
+def _secret_refs(config: SAFConfig) -> list[SecretRef]:
+    registry, graph = config.tools.registry, config.tools.graph
+    refs = [
+        *config.credentials.values(),
+        config.gateway.client_token,
+        config.cluster.node_token,
+        config.bus.url,
+        config.bus.executor_url,
+        registry and registry.url,
+        graph and graph.auth,
+    ]
+    return [ref for ref in refs if ref and ref.file]
+
+
 def _check_output_folder(config: SAFConfig) -> None:
     assert config.sandbox is not None and config.sandbox.files is not None
+    from ..sandbox.base import _secret_ancestor  # imports the config itself
+
     folder = config.resolve_path(config.sandbox.files.dir).resolve()
     if config.base_dir.resolve().is_relative_to(folder):
         raise ConfigError(
             f"sandbox.files.dir ({folder}) holds this config; use a folder of its own, "
             "because the executor may write there"
         )
+    if secret := _secret_ancestor(folder / "file"):
+        raise ConfigError(
+            f"sandbox.files.dir ({folder}) is inside {secret}, which holds credentials"
+        )
+    home = Path("~").expanduser().resolve()
+    if home.is_relative_to(folder) or f"{folder}/".startswith(_SYSTEM_FOLDERS):
+        raise ConfigError(f"sandbox.files.dir ({folder}) is not a folder for files; use your own")
+    # Folders and files of SAF's own, or that hold your keys.
+    private = {"SAF's .saf folder": config.base_dir / ".saf"}
+    if config.gateway.audit.sink == "jsonl":
+        private["the audit log (gateway.audit.path)"] = config.resolve_path(
+            config.gateway.audit.path
+        )
+    for ref in _secret_refs(config):
+        private[f"the secret file {ref.file}"] = config.resolve_path(ref.file)
+    for what, path in private.items():
+        path = path.resolve()
+        if path.is_relative_to(folder) or folder.is_relative_to(path):
+            raise ConfigError(
+                f"sandbox.files.dir ({folder}) overlaps {what}; use a folder of its own, "
+                "because the executor may write there"
+            )
     if ":" in str(folder):
         raise ConfigError(f"sandbox.files.dir ({folder}) must not contain a colon")
     for mount in config.sandbox.mounts:

@@ -54,10 +54,10 @@ Provider aliases such as `google-gla` or `openai-chat` are read as their provide
 | `mounts` | `[]` | `{src, dst}` pairs, always read-only. `src` is relative to the config file and must exist. |
 | `scrub` | `true` | Copy mounts without credential files (`.env`, `.envrc`, `*.pem`, `credentials`, ...), credential folders (`.aws`, `.ssh`, `.config/gcloud`, `.config/gh`, ...) and symlinks, matching names case-insensitively. A mount that is itself inside a credential folder is refused. With `false`, `src` is bind-mounted as is and must be readable by `user`. |
 | `files` | off | `true`, or the settings below, to keep files the code writes. |
-| `files.dir` | `./outputs` | Where they are kept, relative to the config file. It may not hold the config or overlap a mount. |
+| `files.dir` | `./outputs` | Where they are kept, relative to the config file. It may not hold the config, overlap a mount, `.saf`, the audit log or a secret file, or be inside a folder for credentials such as `~/.ssh`. |
 | `files.max_files` | `20` | Files per run. |
-| `files.max_bytes` | `10MiB` | Bytes per run, all files together. At most `100MiB`; `limits.tmp` applies as well. |
-| `files.max_total` | `1GiB` | Bytes in `files.dir`. When it is full, new files are refused until you clear it. |
+| `files.max_bytes` | `10MiB` | Bytes per run, all files together. At most `32MiB`, because the executor holds them in memory; `limits.tmp` applies as well. |
+| `files.max_total` | `1GiB` | Bytes in `files.dir`, at least `1MiB`. Each file and folder counts as at least 4 KiB. When it is full, new files are refused until you clear it. |
 | `allow_unsandboxed` | `false` | Let the subprocess backend run without bubblewrap. Tests only. |
 
 ### `sandbox.files`
@@ -69,7 +69,7 @@ sandbox:
 
 The model is told to write files for you, such as charts and CSVs, to `/tmp/output`. After each run SAF copies them to `outputs/<session>/<run>/`, and `saf chat` and `saf run` print where each one is. The model gets only the names; later runs can't read the files.
 
-With `saf up`, each reply of the client API also lists the files its runs made, as `"files": [{"path": "<run>/<name>", "bytes": 123}]`. `GET /v1/sessions/<id>/files` lists all of a session's files (the newest 1,000), and `GET /v1/sessions/<id>/files/<path>` downloads one. Both work until the session ends. The copies in the folder stay until you delete them.
+With `saf up`, each reply of the client API also lists the files its runs made (an error reply too, if there are any), as `"files": [{"path": "<run>/<name>", "bytes": 123}]`. `GET /v1/sessions/<id>/files` lists all of a session's files (the newest 1,000), and `GET /v1/sessions/<id>/files/<path>` downloads one. Both work until the session ends. The copies in the folder stay until you delete them.
 
 - Links, sockets and names that could leave the folder are refused, and the model is told what was left out.
 - Files written before a time limit stopped the code are kept.
@@ -86,7 +86,7 @@ sandbox:
 
 Sandboxes have no network, so they can't install anything themselves. `saf up`, `saf run` and `saf chat` install the packages once, on top of `image`, into a local image named `saf-sandbox:<hash>`. A later start reuses it until `image` or `packages` changes. The model is told which packages it has.
 
-- Entries are names with an optional version, from PyPI. URLs, paths and pip options are refused.
+- Entries are names with an optional version, from PyPI. URLs, paths, pip options and conditions (`; sys_platform == ...`) are refused.
 - Only wheels are installed, so installing runs no code from a package. A package without a wheel for the image's Python fails the build.
 - A package without a version gets the newest one at build time and stays there. Pin versions if you need the same ones everywhere. To get newer ones, delete the image with `docker rmi` and start again.
 - Behind a TLS-inspecting proxy, set `compose.build_ca` or `SAF_BUILD_CA_CERT`; this build uses it too.
@@ -249,7 +249,7 @@ Settings for `saf up`. All optional.
 | `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
 | `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 
-`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs, secrets and database data (`.saf/data`, kept by `saf down`) to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
+`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs, secrets and database data (`.saf/data`, kept by `saf down`) to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. That replaces only the services whose config or keys changed; open chats in the `compose` profile end when the agent is replaced. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
 
 ## `cluster`
 
