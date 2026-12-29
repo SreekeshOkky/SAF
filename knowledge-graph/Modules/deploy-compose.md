@@ -9,11 +9,13 @@ depends_on:
   - "[[config-models]]"
   - "[[deploy-cluster]]"
   - "[[deploy-data]]"
+  - "[[outputs]]"
   - "[[saf-package]]"
   - "[[sandbox-image]]"
   - "[[sandbox-spec]]"
 tested_by:
   - "[[test_compose]]"
+  - "[[test_files]]"
   - "[[test_kubernetes]]"
   - "[[test_registry_graph]]"
 ---

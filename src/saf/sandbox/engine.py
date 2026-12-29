@@ -19,6 +19,7 @@ import httpx
 from ..config.models import SandboxConfig
 from .base import RunResult, StagedMount
 from .docker import MISSING_PACKAGES_IMAGE, SandboxUnavailable, choose_runtime
+from .files import Capture, FileChannel
 from .spec import SANDBOX_NAME_PREFIX, create_body
 
 DOCKER_HOST = "http://docker"
@@ -39,12 +40,10 @@ def split_image(image: str) -> tuple[str, str]:
 
 class Demux:
     """Splits Docker's multiplexed output into stdout and stderr as it arrives, keeping
-    the first ``limit`` bytes of each."""
+    the first ``limit`` bytes of each, and the files that follow stdout."""
 
-    def __init__(self, limit: int):
-        self.limit = limit
-        self.kept = {1: bytearray(), 2: bytearray()}
-        self.cut = {1: False, 2: False}
+    def __init__(self, limit: int, files: FileChannel | None = None):
+        self.streams = {1: files.capture(limit) if files else Capture(limit), 2: Capture(limit)}
         self._head = b""  # part of an 8-byte frame header
         self._key = 1
         self._left = 0  # bytes of the current frame still to come
@@ -62,14 +61,7 @@ class Demux:
                 continue
             payload, data = data[: self._left], data[self._left :]
             self._left -= len(payload)
-            kept = self.kept[self._key]
-            room = self.limit - len(kept)
-            kept.extend(payload[:room])
-            if len(payload) > room:
-                self.cut[self._key] = True
-
-    def text(self, key: int) -> str:
-        return self.kept[key].decode("utf-8", "replace")
+            self.streams[self._key].feed(payload)
 
 
 async def _pump(attached: httpx.Response, output: Demux) -> None:
@@ -122,7 +114,9 @@ class DockerEngineBackend:
             if found.status_code != 200:
                 raise SandboxUnavailable(f"sandbox image {image} is not available: {found.text}")
 
-    async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
+    async def run(
+        self, script_dir: Path, mounts: list[StagedMount], files: FileChannel | None = None
+    ) -> RunResult:
         if self.runtime is None:
             await self.prepare()
         assert self.runtime is not None
@@ -130,12 +124,13 @@ class DockerEngineBackend:
         name = f"{SANDBOX_NAME_PREFIX}{uuid.uuid4().hex[:12]}"
         body = create_body(self.config, self.runtime, script_dir, mounts)
         started = time.monotonic()
-        async with self._client(timeout=lim.timeout + 30) as client:
+        async with self._client(timeout=self.config.run_seconds + 30) as client:
             created = await client.post("/containers/create", params={"name": name}, json=body)
             if created.status_code != 201:
                 raise SandboxUnavailable(f"cannot create sandbox: {created.text}")
             cid = created.json()["Id"]
-            output = Demux(lim.output)
+            output = Demux(lim.output, files)
+            out, err = output.streams[1], output.streams[2]
             try:
                 # Attached before the start, so nothing is missed. The container's log is no
                 # substitute: it is capped, and drops its oldest lines when it is full.
@@ -153,7 +148,7 @@ class DockerEngineBackend:
                         try:  # the stream ends with the container
                             await asyncio.wait_for(reader, timeout=10)
                         except (TimeoutError, httpx.HTTPError):
-                            output.cut[1] = output.cut[2] = True  # some may be missing
+                            out.cut = err.cut = True  # some may be missing
                     finally:
                         reader.cancel()
                         await asyncio.gather(reader, return_exceptions=True)
@@ -161,12 +156,13 @@ class DockerEngineBackend:
                 await client.delete(f"/containers/{cid}", params={"force": "1"})
         return RunResult(
             exit_code=exit_code,
-            stdout=output.text(1),
-            stderr=output.text(2),
-            stdout_truncated=output.cut[1],
-            stderr_truncated=output.cut[2],
+            stdout=out.text(),
+            stderr=err.text(),
+            stdout_truncated=out.cut,
+            stderr_truncated=err.cut,
             timed_out=timed_out or exit_code == 124,
             duration_ms=round((time.monotonic() - started) * 1000),
+            extra=out.extra,
         )
 
     async def _start_and_wait(self, client: httpx.AsyncClient, cid: str) -> tuple[int, bool]:
@@ -175,7 +171,7 @@ class DockerEngineBackend:
             raise SandboxUnavailable(f"cannot start sandbox: {r.text}")
         try:
             waited = await asyncio.wait_for(
-                client.post(f"/containers/{cid}/wait"), timeout=self.config.limits.timeout + 15
+                client.post(f"/containers/{cid}/wait"), timeout=self.config.run_seconds + 15
             )
             return int(waited.json().get("StatusCode", -1)), False
         except (TimeoutError, httpx.TimeoutException):

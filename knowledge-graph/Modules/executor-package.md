@@ -10,6 +10,7 @@ depends_on:
 tested_by:
   - "[[test_agent]]"
   - "[[test_compose]]"
+  - "[[test_files]]"
   - "[[test_packages]]"
 ---
 

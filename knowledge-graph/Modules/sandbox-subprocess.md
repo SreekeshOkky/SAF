@@ -9,6 +9,7 @@ depends_on:
   - "[[config-models]]"
   - "[[sandbox-base]]"
   - "[[sandbox-docker]]"
+  - "[[sandbox-files]]"
 tested_by:
   - "[[test_sandbox]]"
 ---

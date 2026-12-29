@@ -23,7 +23,9 @@ from pydantic import BaseModel, Field
 
 from ..audit import AuditLog
 from ..config.models import SAFConfig
-from ..sandbox import SandboxBackend, StagedMount, make_backend, stage_mount
+from ..outputs import OutputStore
+from ..sandbox import RunResult, SandboxBackend, StagedMount, make_backend, stage_mount
+from ..sandbox.files import FileChannel, cap_notes
 
 MAX_CODE_BYTES = 256 * 1024
 
@@ -63,7 +65,9 @@ class Executor:
         # In the compose profile jobs must live in a host folder that Docker can bind.
         self.jobs_dir = jobs_dir
         self.audit = AuditLog(config.gateway.audit, "executor", base=config.base_dir)
+        self.outputs = OutputStore.of(config)
         self._slots = asyncio.Semaphore(concurrency)
+        self._keeping = asyncio.Lock()  # files are decoded for one run at a time, for memory
 
     async def prepare(self) -> None:
         await self.backend.prepare()
@@ -76,6 +80,9 @@ class Executor:
                 script_dir = work / "sandbox"
                 script_dir.mkdir()
                 (script_dir / "main.py").write_text(job.code)
+                channel = FileChannel(self.sandbox) if self.outputs else None
+                if channel is not None:
+                    channel.write_to(script_dir)
                 staging = work / "inputs"
                 staging.mkdir()
                 mounts = [
@@ -88,7 +95,13 @@ class Executor:
                     for i, m in enumerate(self.sandbox.mounts)
                 ]
                 _make_readable(work)
-                result = await self.backend.run(script_dir, mounts)
+                result = await self.backend.run(script_dir, mounts, channel)
+                kept: dict[str, object] = {}
+                if self.outputs is not None and channel is not None:
+                    async with self._keeping:
+                        kept = await asyncio.to_thread(
+                            self._keep, channel, result, self.outputs, job.session_id
+                        )
             except Exception as e:
                 self.audit.write(
                     "job.failed",
@@ -112,8 +125,19 @@ class Executor:
             stdout_bytes=len(result.stdout),
             stderr_bytes=len(result.stderr),
             ms=result.duration_ms,
+            **({"files": kept["files"]} if kept else {}),
         )
-        return {"job_id": job.job_id, **result.to_dict()}
+        return {"job_id": job.job_id, **result.to_dict(), **kept}
+
+    @staticmethod
+    def _keep(
+        channel: FileChannel, result: RunResult, outputs: OutputStore, session: str | None
+    ) -> dict[str, object]:
+        extra, result.extra = result.extra, b""
+        found, notes = channel.read(extra)
+        del extra
+        saved, more = outputs.save(session, found)
+        return {"files": saved, "file_notes": cap_notes(notes + more)}
 
 
 def create_app(config: SAFConfig, executor: Executor | None = None) -> FastAPI:

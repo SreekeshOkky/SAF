@@ -9,6 +9,7 @@ depends_on:
   - "[[config-models]]"
   - "[[sandbox-base]]"
   - "[[sandbox-docker]]"
+  - "[[sandbox-files]]"
   - "[[sandbox-spec]]"
 tested_by:
   - "[[test_kubernetes]]"

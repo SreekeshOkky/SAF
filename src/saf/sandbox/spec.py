@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..config.models import SandboxConfig
 from .base import StagedMount
+from .files import RUNNER
 
 SANDBOX_LABEL = "saf.sandbox"
 SANDBOX_NAME_PREFIX = "saf-sbx-"
@@ -79,7 +80,9 @@ def seccomp_profile() -> str:
 
 def sandbox_command(config: SandboxConfig) -> list[str]:
     # coreutils `timeout` enforces the limit on the code itself (exit 124).
-    return ["timeout", "-k", "2", f"{config.limits.timeout:g}", "python", "-I", "/sandbox/main.py"]
+    # With `files`, a runner starts the code, holds it to the limit and sends its files.
+    script = RUNNER if config.files else "main.py"
+    return ["timeout", "-k", "2", f"{config.run_seconds:g}", "python", "-I", f"/sandbox/{script}"]
 
 
 def tmpfs_mounts(config: SandboxConfig) -> dict[str, str]:

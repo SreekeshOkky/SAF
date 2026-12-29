@@ -9,6 +9,7 @@ depends_on:
   - "[[config-models]]"
 tested_by:
   - "[[test_compose]]"
+  - "[[test_files]]"
   - "[[test_harness]]"
 ---
 

@@ -11,6 +11,7 @@ depends_on:
   - "[[gateway-graph]]"
   - "[[gateway-registry]]"
 tested_by:
+  - "[[test_files]]"
   - "[[test_harness]]"
   - "[[test_registry_graph]]"
 ---

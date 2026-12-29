@@ -28,6 +28,7 @@ from ..providers import (
     canonical_provider,
     uses_openai_compatible_api,
 )
+from ..sandbox.files import OUTPUT_FOLDER
 from . import capabilities
 from .gateway_tools import GatewayToolset
 from .link import Link, as_link
@@ -105,6 +106,18 @@ def build_model(config: SAFConfig, gateway: Path | Link) -> Model:
     )
 
 
+def _file_names(files: list[dict[str, Any]], limit: int = 2000) -> str:
+    """The code chose the names, so they are cut like its other output."""
+    names: list[str] = []
+    for f in files:
+        name = f"{f['path'].partition('/')[2]} ({f['bytes']} bytes)"
+        if names and sum(map(len, names)) + len(name) > limit:
+            names.append(f"and {len(files) - len(names)} more")
+            break
+        names.append(name)
+    return ", ".join(names)
+
+
 def format_result(result: dict[str, Any]) -> str:
     parts = [f"exit code: {result.get('exit_code')}"]
     if result.get("timed_out"):
@@ -114,6 +127,10 @@ def format_result(result: dict[str, Any]) -> str:
         if text or stream == "stdout":
             note = " (cut at the output limit)" if result.get(f"{stream}_truncated") else ""
             parts.append(f"{stream}{note}:\n{text}")
+    if files := result.get("files"):
+        parts.append(f"files given to the user: {_file_names(files)}")
+    if notes := result.get("file_notes"):
+        parts.append("files not given to the user:\n" + "\n".join(notes))
     return "\n".join(parts)
 
 
@@ -137,6 +154,13 @@ def run_python_tool(config: SAFConfig, executor: Path | Link) -> Tool[Any]:
         f"and a writable /tmp that is wiped after the run. {installed} "
         "Nothing persists between runs.",
     ]
+    if sandbox.files:
+        lines[1] = (
+            "Print every result you need to see. To give the user a file, such as a chart or a "
+            f"CSV, write it to {OUTPUT_FOLDER} (at most {sandbox.files.max_files} files and "
+            f"{sandbox.files.max_bytes} bytes per run). The user gets the files; you get only "
+            "their names, and later runs cannot read them."
+        )
     if sandbox.mounts:
         lines.append("Read-only input files: " + ", ".join(m.dst for m in sandbox.mounts) + ".")
     if config.tools.run_python.description:

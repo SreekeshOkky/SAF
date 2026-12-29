@@ -11,6 +11,7 @@ depends_on:
   - "[[gateway-client]]"
   - "[[gateway-egress]]"
   - "[[gateway-tools]]"
+  - "[[outputs]]"
 tested_by:
   - "[[test_harness]]"
 ---

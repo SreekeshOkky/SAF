@@ -15,12 +15,14 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from ..audit import AuditLog
+from ..outputs import OutputStore
 from .tools import SessionState
 from .usage import Budget
 
@@ -68,6 +70,7 @@ def create_client_app(
     token: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     state: SessionState | None = None,
+    outputs: OutputStore | None = None,
 ) -> FastAPI:
     state = state or SessionState()
     client = httpx.AsyncClient(
@@ -142,6 +145,22 @@ def create_client_app(
             state.drop(sid)
         return response
 
+    def _with_files(sid: str, response: Response, before: list[dict[str, Any]]) -> Response:
+        """Add the files this step's sandboxes left, read from the folder, not from the agent.
+        A step that failed may have left some too."""
+        if outputs is None:
+            return response
+        try:
+            data = json.loads(response.body)
+        except ValueError:
+            return response
+        if not isinstance(data, dict):
+            return response
+        files = outputs.new_since(sid, before)
+        if response.status_code != 200 and not files and "files" not in data:
+            return response
+        return JSONResponse({**data, "files": files}, response.status_code)
+
     @app.post("/v1/sessions")
     async def new_session():
         response = await forward("POST", "/sessions")
@@ -169,9 +188,9 @@ def create_client_app(
             return bad
         if gone := await _gone(sid):
             return gone
-        return _record(
-            sid, await forward("POST", f"/sessions/{sid}/messages", await request.body())
-        )
+        before = outputs.list(sid) if outputs else []
+        response = await forward("POST", f"/sessions/{sid}/messages", await request.body())
+        return _with_files(sid, _record(sid, response), before)
 
     @app.post("/v1/sessions/{sid}/approvals")
     async def approve(sid: str, request: Request):
@@ -198,12 +217,31 @@ def create_client_app(
             denied=sorted(k for k, v in decisions.items() if not v),
         )
         body = json.dumps({"decisions": decisions}).encode()
+        before = outputs.list(sid) if outputs else []
         response = await forward("POST", f"/sessions/{sid}/approvals", body)
         if response.status_code not in (200, 409):
             # The resumed run failed and the agent rolled the turn back, so these
             # approvals can't be used any more; the client sends the prompt again.
             state.drop(sid)
-        return _record(sid, response)
+        return _with_files(sid, _record(sid, response), before)
+
+    @app.get("/v1/sessions/{sid}/files")
+    async def list_files(sid: str):
+        if bad := _bad_session(sid):
+            return bad
+        if outputs is None or not state.known(sid):
+            return JSONResponse({"error": "unknown session, or sandbox.files is off"}, 404)
+        return outputs.list(sid)
+
+    @app.get("/v1/sessions/{sid}/files/{path:path}")
+    async def get_file(sid: str, path: str):
+        if bad := _bad_session(sid):
+            return bad
+        if outputs is None or not state.known(sid):
+            return JSONResponse({"error": "unknown session, or sandbox.files is off"}, 404)
+        response = outputs.download(sid, path)
+        audit.write("client.file", session=sid, path=path[:300], status=response.status_code)
+        return response
 
     @app.delete("/v1/sessions/{sid}")
     async def end_session(sid: str):

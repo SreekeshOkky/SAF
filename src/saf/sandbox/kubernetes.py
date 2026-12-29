@@ -31,6 +31,7 @@ import httpx
 from ..config.models import SandboxConfig
 from .base import RunResult, StagedMount
 from .docker import SandboxUnavailable
+from .files import FileChannel
 from .spec import SANDBOX_ENV, docker_bytes, sandbox_command
 
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
@@ -131,6 +132,8 @@ class KubernetesBackend:
             raise SandboxUnavailable("sandbox.mounts are not supported on Kubernetes")
         if config.packages:
             raise SandboxUnavailable("sandbox.packages is not supported on Kubernetes")
+        if config.files:
+            raise SandboxUnavailable("sandbox.files is not supported on Kubernetes")
         self.config = config
         self.namespace = namespace
         self.runtime_class = runtime_class
@@ -200,7 +203,9 @@ class KubernetesBackend:
                 removed += 1
         return removed
 
-    async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
+    async def run(
+        self, script_dir: Path, mounts: list[StagedMount], files: FileChannel | None = None
+    ) -> RunResult:
         if mounts:
             raise SandboxUnavailable("sandbox.mounts are not supported on Kubernetes")
         lim = self.config.limits

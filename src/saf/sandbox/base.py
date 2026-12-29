@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..config.models import SandboxConfig
+from .files import Capture, FileChannel
 
 # Files dropped when a mount is copied with `scrub: true`. Started from the
 # Anthropic secure deployment guide's list of files that leak credentials.
@@ -95,8 +96,13 @@ class RunResult:
     timed_out: bool = False
     duration_ms: int = 0
 
+    extra: bytes | bytearray = b""
+    """What followed the marker on stdout, when the run had a ``FileChannel``."""
+
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        out = asdict(self)
+        del out["extra"]
+        return out
 
 
 @dataclass
@@ -111,8 +117,11 @@ class SandboxBackend(Protocol):
     async def prepare(self) -> None:
         """One-time checks and setup (pull the image, find bubblewrap)."""
 
-    async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
-        """Run ``/sandbox/main.py`` with ``script_dir`` mounted read-only at ``/sandbox``."""
+    async def run(
+        self, script_dir: Path, mounts: list[StagedMount], files: FileChannel | None = None
+    ) -> RunResult:
+        """Run ``/sandbox/main.py`` with ``script_dir`` mounted read-only at ``/sandbox``.
+        ``files`` is given when ``sandbox.files`` is on."""
 
     def describe(self) -> dict[str, object]:
         """Facts for ``saf doctor`` and the audit log."""
@@ -157,19 +166,10 @@ def stage_mount(src: Path, staging_root: Path, index: int, scrub: bool) -> Path:
     return target
 
 
-async def read_capped(stream: asyncio.StreamReader | None, limit: int) -> tuple[bytes, bool]:
-    """Read a stream to its end, keeping at most ``limit`` bytes."""
-    if stream is None:
-        return b"", False
-    kept = bytearray()
-    truncated = False
-    while chunk := await stream.read(65536):
-        room = limit - len(kept)
-        if room > 0:
-            kept.extend(chunk[:room])
-        if len(chunk) > room:
-            truncated = True
-    return bytes(kept), truncated
+async def read_capped(stream: asyncio.StreamReader | None, into: Capture) -> None:
+    """Read a stream to its end, keeping what ``into`` has room for."""
+    while stream is not None and (chunk := await stream.read(65536)):
+        into.feed(chunk)
 
 
 async def run_process(
@@ -180,6 +180,7 @@ async def run_process(
     env: dict[str, str] | None = None,
     on_timeout: list[str] | None = None,
     preexec_fn=None,
+    files: FileChannel | None = None,
 ) -> RunResult:
     """Start ``argv``, capture capped output, and kill it after ``timeout`` seconds."""
     loop = asyncio.get_running_loop()
@@ -193,9 +194,9 @@ async def run_process(
         preexec_fn=preexec_fn,
         start_new_session=True,
     )
-    readers = asyncio.gather(
-        read_capped(proc.stdout, output_limit), read_capped(proc.stderr, output_limit)
-    )
+    out = files.capture(output_limit) if files else Capture(output_limit)
+    err = Capture(output_limit)
+    readers = asyncio.gather(read_capped(proc.stdout, out), read_capped(proc.stderr, err))
     timed_out = False
     try:
         await asyncio.wait_for(proc.wait(), timeout=timeout)
@@ -211,15 +212,16 @@ async def run_process(
         except ProcessLookupError:
             pass
         await proc.wait()
-    (out, out_cut), (err, err_cut) = await readers
+    await readers
     return RunResult(
         exit_code=proc.returncode if proc.returncode is not None else -1,
-        stdout=out.decode("utf-8", "replace"),
-        stderr=err.decode("utf-8", "replace"),
-        stdout_truncated=out_cut,
-        stderr_truncated=err_cut,
+        stdout=out.text(),
+        stderr=err.text(),
+        stdout_truncated=out.cut,
+        stderr_truncated=err.cut,
         timed_out=timed_out,
         duration_ms=round((loop.time() - started) * 1000),
+        extra=out.extra,
     )
 
 

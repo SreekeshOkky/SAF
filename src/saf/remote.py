@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sys
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from .approve import ask
 from .config.models import SAFConfig
+from .outputs import OutputStore
 
 
 class StackClient:
@@ -23,15 +25,18 @@ class StackClient:
             if generated.exists():
                 token = generated.read_text().strip()
         headers = {"authorization": f"Bearer {token}"} if token else {}
+        self.outputs = OutputStore.of(config)
         self.url = f"http://{host}:{config.gateway.port}"
         self.http = httpx.Client(base_url=self.url, headers=headers, timeout=timeout)
 
-    def _json(self, response: httpx.Response) -> Any:
+    def _json(self, response: httpx.Response, session: str = "") -> Any:
         try:
             data = response.json()
         except ValueError:
             data = {"error": response.text}
         if response.status_code >= 400:
+            if session and isinstance(data, dict):
+                self.show_files(session, data)
             raise RuntimeError(data.get("error", data) if isinstance(data, dict) else data)
         return data
 
@@ -40,20 +45,31 @@ class StackClient:
 
     def send(self, session: str, prompt: str) -> Any:
         return self._json(
-            self.http.post(f"/v1/sessions/{session}/messages", json={"prompt": prompt})
+            self.http.post(f"/v1/sessions/{session}/messages", json={"prompt": prompt}),
+            session,
         )
 
     def approve(self, session: str, decisions: dict[str, bool]) -> Any:
         return self._json(
-            self.http.post(f"/v1/sessions/{session}/approvals", json={"decisions": decisions})
+            self.http.post(f"/v1/sessions/{session}/approvals", json={"decisions": decisions}),
+            session,
         )
 
     def turn(self, session: str, prompt: str) -> Any:
         """Send a prompt; ask the person about any tool calls that wait for approval."""
         reply = self.send(session, prompt)
+        self.show_files(session, reply)
         while reply.get("status") == "needs_approval":
             reply = self.approve(session, ask(reply["approvals"]))
+            self.show_files(session, reply)
         return reply
+
+    def show_files(self, session: str, reply: Any) -> None:
+        """Say where each new file is: on this machine if the stack runs here, else its URL."""
+        for f in reply.get("files") or []:
+            local = self.outputs.root / session / f["path"] if self.outputs else None
+            url = f"{self.url}/v1/sessions/{session}/files/{quote(f['path'])}"
+            print(f"file: {local if local and local.exists() else url}", file=sys.stderr)
 
     def end(self, session: str) -> None:
         try:

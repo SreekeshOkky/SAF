@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..approve import ask
 from ..config.models import SAFConfig
+from ..outputs import OutputStore
 from . import turns
 from .builder import CURRENT_SESSION, build_agent
 
@@ -21,13 +22,14 @@ async def one_shot(
 ) -> None:
     CURRENT_SESSION.set(new_session_id())
     agent = build_agent(config, gateway_socket, executor_socket)
-    print(await _turn(agent, turns.Turn(), prompt))
+    print(await _turn(agent, turns.Turn(), prompt, OutputStore.of(config)))
 
 
 async def chat_loop(config: SAFConfig, gateway_socket: Path, executor_socket: Path | None) -> None:
     CURRENT_SESSION.set(new_session_id())
     agent = build_agent(config, gateway_socket, executor_socket)
     turn = turns.Turn()
+    store = OutputStore.of(config)
     print(f"SAF chat with {config.model_name}. Type /exit to leave.", file=sys.stderr)
     while True:
         try:
@@ -40,7 +42,7 @@ async def chat_loop(config: SAFConfig, gateway_socket: Path, executor_socket: Pa
         if prompt in ("/exit", "/quit"):
             return
         try:
-            output = await _turn(agent, turn, prompt)
+            output = await _turn(agent, turn, prompt, store)
         except Exception as e:  # show the error and keep the session
             print(f"error: {turns.explain(e)}", file=sys.stderr)
             turn.pending = []
@@ -48,13 +50,19 @@ async def chat_loop(config: SAFConfig, gateway_socket: Path, executor_socket: Pa
         print(f"agent> {output}")
 
 
-async def _turn(agent, turn: turns.Turn, prompt: str):
+async def _turn(agent, turn: turns.Turn, prompt: str, store: OutputStore | None):
     """Run a turn, asking at the terminal about calls that need approval.
 
     In the local profile this prompt is the only check: the agent process runs
     as you. The compose profile also enforces approvals in the gateway.
     """
-    reply = await turns.send(agent, turn, prompt)
-    while reply["status"] == "needs_approval":
-        reply = await turns.answer(agent, turn, ask(reply["approvals"]))
-    return reply["output"]
+    session = CURRENT_SESSION.get()
+    before = store.list(session) if store else []
+    try:
+        reply = await turns.send(agent, turn, prompt)
+        while reply["status"] == "needs_approval":
+            reply = await turns.answer(agent, turn, ask(reply["approvals"]))
+        return reply["output"]
+    finally:
+        for f in store.new_since(session, before) if store else []:
+            print(f"file: {store.root / session / f['path']}", file=sys.stderr)

@@ -98,6 +98,7 @@ def cluster(tmp_path_factory):
             agent:
               model: anthropic:claude-sonnet-5-5
             sandbox:
+              files: true
               limits: {{memory: 128m, pids: 64, tmp: 8m, timeout: 8, output: 4096}}
             gateway:
               port: {port}
@@ -159,6 +160,17 @@ def test_a_session_moves_between_gateways_and_runs_under_gvisor(cluster):
     second = cluster.say(session, "RUN:\nprint(6 * 7)", 2)
     assert second.status_code == 200, second.text
     assert "42" in second.json()["output"]
+
+
+def test_files_can_be_fetched_from_any_gateway(cluster):
+    session = cluster.session(1)
+    code = "RUN:\nopen('/tmp/output/a.txt', 'w').write('from the sandbox')"
+    reply = cluster.say(session, code, 1).json()
+    [file] = reply["files"]
+    for n in (1, 2):
+        r = cluster.gw(n).get(f"/v1/sessions/{session}/files/{file['path']}")
+        assert r.status_code == 200 and r.text == "from the sandbox"
+    assert cluster.gw(2).get(f"/v1/sessions/{cluster.session(2)}/files").json() == []
 
 
 def test_jobs_spread_across_executors(cluster):

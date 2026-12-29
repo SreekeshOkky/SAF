@@ -8,6 +8,7 @@ source:
 depends_on:
   - "[[config-models]]"
   - "[[sandbox-base]]"
+  - "[[sandbox-files]]"
   - "[[sandbox-spec]]"
 tested_by:
   - "[[test_compose]]"

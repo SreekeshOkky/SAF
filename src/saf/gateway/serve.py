@@ -14,6 +14,7 @@ from pathlib import Path
 import uvicorn
 
 from ..config.models import SAFConfig
+from ..outputs import OutputStore
 from .app import create_app
 from .client import create_client_app
 from .egress import EgressProxy
@@ -42,7 +43,14 @@ async def serve_gateway(
     llm_app = create_app(config, state=state)
     audit = llm_app.state.audit
     token = config.gateway.client_token.resolve() if config.gateway.client_token else None
-    client_app = create_client_app(agent_socket, audit, llm_app.state.budget, token, state=state)
+    client_app = create_client_app(
+        agent_socket,
+        audit,
+        llm_app.state.budget,
+        token,
+        state=state,
+        outputs=OutputStore.of(config),
+    )
     egress = await EgressProxy(config.gateway.egress, audit).serve(egress_socket)
     audit.write(
         "gateway.listen",

@@ -403,6 +403,8 @@ def render_kubernetes(
         )
     if config.sandbox is not None and config.sandbox.mounts:
         raise ValueError("sandbox.mounts are not supported on Kubernetes")
+    if config.sandbox is not None and config.sandbox.files:
+        raise ValueError("sandbox.files is not supported on Kubernetes yet")
     if config.sandbox is not None and config.sandbox.packages:
         raise ValueError(
             "sandbox.packages is built on this machine, where your cluster can't pull it. Build "

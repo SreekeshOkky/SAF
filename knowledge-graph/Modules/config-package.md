@@ -15,6 +15,7 @@ tested_by:
   - "[[test_cluster]]"
   - "[[test_compose]]"
   - "[[test_config]]"
+  - "[[test_files]]"
   - "[[test_gateway]]"
   - "[[test_harness]]"
   - "[[test_packages]]"

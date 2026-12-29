@@ -21,6 +21,7 @@ import hmac
 import os
 import re
 import secrets as pysecrets
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ import yaml
 
 from .. import __version__
 from ..config.models import SAFConfig
+from ..outputs import OutputStore
 from ..sandbox.image import build_ca
 from ..sandbox.spec import seccomp_profile
 from .data import DB_ONLY, add_data_services
@@ -167,6 +169,9 @@ def resolve_config(
     if isinstance(sandbox, dict):
         for mount in sandbox.get("mounts") or []:
             mount["src"] = str(config.resolve_path(mount["src"]))
+        if (store := OutputStore.of(config)) is not None:
+            files = sandbox["files"] if isinstance(sandbox["files"], dict) else {}
+            sandbox["files"] = {**files, "dir": str(store.root)}
     resolved.pop("runtime_dir", None)
     from .data import resolve_data
 
@@ -206,6 +211,20 @@ def _hardened(config: SAFConfig, seccomp_file: Path, user: str) -> dict[str, Any
 
 def _vol(link: str) -> str:
     return f"{link}-sock:{SOCKET_ROOT}/{link}"
+
+
+def outputs_mount(config: SAFConfig) -> list[str]:
+    """The folder for sandbox files, at the same path in the containers as on the host.
+    The executor writes it; the gateway mounts it read-only to serve downloads."""
+    store = OutputStore.of(config)
+    if store is None:
+        return []
+    store.root.mkdir(parents=True, exist_ok=True)
+    return [f"{store.root}:{store.root}"]
+
+
+def _paths(mounts: list[str]) -> str:
+    return "".join(f"{shlex.quote(m.split(':')[0])} " for m in mounts)
 
 
 def _probe(socket: str, path: str) -> dict[str, Any]:
@@ -303,6 +322,7 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
     egress = bool(config.gateway.egress.allow)
     sock = {name: f"{SOCKET_ROOT}/{name}" for name in VOLUMES}
 
+    outputs = outputs_mount(config)
     services: dict[str, Any] = {}
     private = " ".join(f"{SOCKET_ROOT}/{n}" for n in ("gateway", "agent", "exec"))
     # The Docker proxy runs as root without capabilities, so the folders it
@@ -316,7 +336,7 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
         "network_mode": "none",
         "entrypoint": ["sh", "-c"],
         "command": [
-            f"chown {user} {private} {jobs} {own} && chmod 0700 {private} {own} "
+            f"chown {user} {private} {jobs} {own} {_paths(outputs)}&& chmod 0700 {private} {own} "
             f"&& chmod 0755 {jobs} "
             f"&& chown {uid}:0 {shared} && chmod 0770 {shared} "
             f"&& chown 0:0 {stage} && chmod 0711 {stage}"
@@ -325,7 +345,8 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
         # DAC_OVERRIDE, so it cannot look inside the user's 0750 audit folder.
         "volumes": [_vol(n) for n in VOLUMES]
         + [f"{jobs}:{jobs}", f"{stage}:{stage}"]
-        + [f"{d}:{AUDIT_PATH}/{svc}" for svc, d in audit_dirs.items()],
+        + [f"{d}:{AUDIT_PATH}/{svc}" for svc, d in audit_dirs.items()]
+        + outputs,
         "cap_drop": ["ALL"],
         "cap_add": ["CHOWN", "FOWNER"],
         "security_opt": ["no-new-privileges:true"],
@@ -351,7 +372,8 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
         "ports": [f"{config.gateway.bind}:{config.gateway.port}:8080"],
         "networks": ["egress"],
         "secrets": sorted(n for n in secrets if n not in DB_ONLY),
-        "volumes": [_vol("gateway"), _vol("agent"), cfg_mount, audit_mount["gateway"]],
+        "volumes": [_vol("gateway"), _vol("agent"), cfg_mount, audit_mount["gateway"]]
+        + [f"{o}:ro" for o in outputs],
         "extra_hosts": list(config.compose.extra_hosts),
         "depends_on": {**after_init, "agent": {"condition": "service_healthy"}},
         "healthcheck": _probe(f"{sock['gateway']}/llm.sock", "/health"),
@@ -412,7 +434,8 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
             # Jobs live at the same path on the host and here, so Docker can bind them.
             "volumes": [_vol("exec"), _vol("docker"), f"{jobs}:{jobs}", cfg_mount]
             + [audit_mount["executor"]]
-            + [f"{src}:{src}:ro" for src in mount_srcs],
+            + [f"{src}:{src}:ro" for src in mount_srcs]
+            + outputs,
             "depends_on": {**after_init, "docker-proxy": {"condition": "service_healthy"}},
             "healthcheck": _probe(f"{sock['exec']}/executor.sock", "/health"),
         }
