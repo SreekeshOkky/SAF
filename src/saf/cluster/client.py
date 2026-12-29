@@ -25,10 +25,9 @@ from ..agent.link import NODE_TOKEN_HEADER
 from ..audit import AuditLog
 from ..gateway.client import _bad_session
 from ..outputs import OutputStore
-from ..streaming import Emit, ask_agent, respond
+from ..streaming import TURN_TIMEOUT, Emit, ask_agent, no_reply, respond
 from .store import RedisBudget, RedisState
 
-TURN_TIMEOUT = 900.0
 LOCK_SLACK = 120.0
 
 
@@ -119,7 +118,7 @@ def create_cluster_client_app(
             except httpx.HTTPError as e:
                 await roll_back()
                 audit.write("client.error", session=sid, error=type(e).__name__)
-                return failed({"error": "no agent node is reachable"}, 502)
+                return failed({"error": no_reply(e, "no agent node is reachable")}, 502)
             if status != 200:
                 await roll_back()
                 audit.write("client.request", session=sid, status=status)

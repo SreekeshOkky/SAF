@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .approve import ask
+from .approve import ask, visible
 from .config.models import SAFConfig
 from .display import Printer, live
 from .outputs import OutputStore
@@ -118,7 +118,7 @@ def run_once(config: SAFConfig, prompt: str, stream: bool = True) -> int:
         reply = client.turn(session, prompt, printer if live(stream) else None)
         printer.finish(reply["output"])
     except (httpx.HTTPError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {visible(str(e))}", file=sys.stderr)
         return 1
     finally:
         client.end(session)
@@ -154,6 +154,6 @@ def chat(config: SAFConfig, stream: bool = True) -> int:
                 reply = client.turn(session, prompt, printer if live(stream) else None)
                 printer.finish(reply["output"])
             except (httpx.HTTPError, RuntimeError) as e:
-                print(f"error: {e}", file=sys.stderr)
+                print(f"error: {visible(str(e))}", file=sys.stderr)
     finally:
         client.end(session)

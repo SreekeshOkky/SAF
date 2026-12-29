@@ -197,9 +197,9 @@ data: {"status": "done", "output": "The 50th prime is 229.", "usage": {...}}
 | `tool` | The agent calls a tool. If the tool needs approval, it has not run yet. |
 | `retry` | The last block was rejected, for example by an output check. The model answers again. |
 | `done` | The last event, with the same body as a reply without streaming, including `needs_approval`. |
-| `error` | The last event instead of `done`: `{"error": "...", "status": 502}`. |
+| `error` | The last event instead of `done`: `{"error": "...", "status": 502}`, with `files` if the turn left any. |
 
-An error before the first event is a plain JSON reply with its own status code. Lines that start with `:` keep the connection open; ignore them. Closing the connection does not stop the turn: it runs to its end and stays in the session.
+An error in the first second, such as a session that waits for approvals, is a plain JSON reply with its own status code. Later ones are `error` events, because the reply has begun by then. A step that takes longer than 15 minutes ends with an error. Lines that start with `:` keep the connection open; ignore them. Closing the connection does not stop the turn: it runs to its end and stays in the session.
 
 ## `gateway`
 
