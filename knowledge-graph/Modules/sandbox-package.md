@@ -10,6 +10,7 @@ depends_on:
   - "[[sandbox-docker]]"
 tested_by:
   - "[[test_compose]]"
+  - "[[test_packages]]"
   - "[[test_sandbox]]"
 ---
 

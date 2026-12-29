@@ -18,7 +18,7 @@ import httpx
 
 from ..config.models import SandboxConfig
 from .base import RunResult, StagedMount
-from .docker import SandboxUnavailable, choose_runtime
+from .docker import MISSING_PACKAGES_IMAGE, SandboxUnavailable, choose_runtime
 from .spec import SANDBOX_NAME_PREFIX, create_body
 
 DOCKER_HOST = "http://docker"
@@ -104,8 +104,10 @@ class DockerEngineBackend:
             runtimes = sorted((info.json().get("Runtimes") or {}).keys())
             self.runtime = choose_runtime(self.config, runtimes, self.profile)
 
-            image = self.config.image
+            image = self.config.run_image
             found = await client.get(f"/images/{quote(image, safe='')}/json")
+            if found.status_code == 404 and self.config.packages:
+                raise SandboxUnavailable(MISSING_PACKAGES_IMAGE)
             if found.status_code == 404:
                 name, tag = split_image(image)
                 params = {"fromImage": name, **({"tag": tag} if tag else {})}
@@ -184,7 +186,7 @@ class DockerEngineBackend:
         return {
             "backend": "docker-engine",
             "runtime": self.runtime,
-            "image": self.config.image,
+            "image": self.config.run_image,
             "network": "none",
             "memory": self.config.limits.memory,
             "pids": self.config.limits.pids,

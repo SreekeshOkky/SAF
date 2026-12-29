@@ -23,6 +23,13 @@ class SandboxUnavailable(RuntimeError):
     pass
 
 
+# Never pulled: a registry could hold someone else's image under the same name.
+MISSING_PACKAGES_IMAGE = (
+    "the sandbox image with sandbox.packages is missing; "
+    "`saf up`, `saf run` and `saf chat` build it"
+)
+
+
 async def _capture(*argv: str) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
@@ -81,7 +88,9 @@ class DockerBackend:
         os.chmod(path, 0o644)
         self._seccomp_path = path
 
-        code, _ = await _capture(self.docker, "image", "inspect", self.config.image)
+        code, _ = await _capture(self.docker, "image", "inspect", self.config.run_image)
+        if code != 0 and self.config.packages:
+            raise SandboxUnavailable(MISSING_PACKAGES_IMAGE)
         if code != 0:
             code, out = await _capture(self.docker, "pull", "--quiet", self.config.image)
             if code != 0:
@@ -93,6 +102,8 @@ class DockerBackend:
             self.docker,
             "run",
             "--rm",
+            "--pull",
+            "never",  # prepare() did; a registry could hold another image by this name
             "--name",
             name,
             "--network",
@@ -137,7 +148,7 @@ class DockerBackend:
         # coreutils `timeout` enforces the limit on the code itself (exit 124);
         # the outer timeout in run() also covers container start-up.
         argv += [
-            c.image,
+            c.run_image,
             "timeout",
             "-k",
             "2",
@@ -147,6 +158,11 @@ class DockerBackend:
             "/sandbox/main.py",
         ]
         return argv
+
+    def _image_deleted(self) -> str:
+        if self.config.packages:
+            return MISSING_PACKAGES_IMAGE
+        return f"the sandbox image {self.config.image} was deleted; restart SAF to pull it again"
 
     async def run(self, script_dir: Path, mounts: list[StagedMount]) -> RunResult:
         if self.runtime is None:
@@ -162,6 +178,8 @@ class DockerBackend:
             )
             # 125 with this prefix is the docker CLI's own failure, not the code's.
             if result.exit_code == 125 and result.stderr.startswith("docker: "):
+                if "No such image" in result.stderr:
+                    raise SandboxUnavailable(self._image_deleted())
                 raise SandboxUnavailable(result.stderr.strip()[:500])
             if result.exit_code == 124:
                 result.timed_out = True
@@ -174,7 +192,7 @@ class DockerBackend:
         return {
             "backend": self.name,
             "runtime": self.runtime,
-            "image": self.config.image,
+            "image": self.config.run_image,
             "network": "none",
             "memory": self.config.limits.memory,
             "pids": self.config.limits.pids,

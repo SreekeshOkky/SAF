@@ -110,12 +110,14 @@ class Policy:
         path = _VERSION_PREFIX.sub("", path)
         if method in ("GET", "HEAD") and path in ("/_ping", "/version", "/info"):
             return "meta"
-        image = self.sandbox.image
+        image = self.sandbox.run_image
         if method == "GET" and path.startswith("/images/") and path.endswith("/json"):
             if path[len("/images/") : -len("/json")] != image:
                 raise Denied("only the sandbox image may be inspected")
             return "image"
         if method == "POST" and path == "/images/create":
+            if self.sandbox.packages:
+                raise Denied("the image with sandbox.packages is built by `saf up`, never pulled")
             name, tag = split_image(image)
             wanted = {"fromImage": name, "tag": tag} if tag else {"fromImage": image}
             if params != wanted:
@@ -179,7 +181,7 @@ class Policy:
             raise Denied("create body must be a JSON object")
         c, lim = self.sandbox, self.sandbox.limits
         _only_keys(body, _TOP_KEYS, "create")
-        _expect(body.get("Image") == c.image, "only the sandbox image may run")
+        _expect(body.get("Image") == c.run_image, "only the sandbox image may run")
         _expect(body.get("Cmd") == sandbox_command(c), "only the sandbox command may run")
         _expect(not body.get("Entrypoint"), "entrypoint overrides are not allowed")
         _expect(body.get("User") == c.user and _non_root(c.user), "the sandbox user is required")

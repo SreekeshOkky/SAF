@@ -69,6 +69,8 @@ def validate(path: Path = typer.Argument(Path(DEFAULT_CONFIG))):
     if config.needs_executor:
         s = config.sandbox
         typer.echo(f"  sandbox:  {s.backend}, runtime {s.runtime}, image {s.image}, network none")
+        if s.packages:
+            typer.echo(f"  packages: {', '.join(s.packages)}")
         for m in s.mounts:
             typer.echo(f"  mount:    {m.src} -> {m.dst} (ro{', scrubbed' if s.scrub else ''})")
     tools = [n for n, v in config.tools if v is not None and getattr(v, "enabled", True)]
@@ -176,6 +178,18 @@ def _require_sandbox_runtime(config) -> None:
         raise typer.Exit(1) from e
 
 
+def _ensure_sandbox_image(config) -> None:
+    from .sandbox.docker import SandboxUnavailable
+    from .sandbox.image import ensure_image
+
+    try:
+        if ensure_image(config):
+            typer.echo(f"built {config.sandbox.run_image} with sandbox.packages")
+    except SandboxUnavailable as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
+
+
 def _stop_if_missing(missing: list[tuple]) -> None:
     if missing:
         names = ", ".join(f"{name} ({ref.describe()})" for name, ref in missing)
@@ -258,6 +272,7 @@ def up(
     config = _compose_config(path)
     _require_credentials(config)
     _require_sandbox_runtime(config)
+    _ensure_sandbox_image(config)
     try:
         rendered = render(config, yaml.safe_load(path.read_text()))
     except ValueError as e:

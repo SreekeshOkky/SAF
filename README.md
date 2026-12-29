@@ -252,6 +252,7 @@ sandbox:                           # `sandbox: true` uses every default below
   backend: docker                  # docker | subprocess (bubblewrap)
   runtime: auto                    # auto | runsc (gVisor) | runc
   image: python:3.12-slim
+  packages: [pandas]               # installed once, before any sandbox starts
   limits: {memory: 256m, cpus: 1, pids: 128, timeout: 30s, output: 1MiB}
   mounts:
     - {src: ./data, dst: /data}    # read-only; credential files are scrubbed out

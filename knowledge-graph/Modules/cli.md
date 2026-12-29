@@ -24,6 +24,7 @@ depends_on:
   - "[[remote]]"
   - "[[runtime]]"
   - "[[sandbox-docker]]"
+  - "[[sandbox-image]]"
 tested_by:
   - "[[test_compose]]"
   - "[[test_e2e]]"

@@ -15,6 +15,7 @@ tested_by:
   - "[[test_docs]]"
   - "[[test_harness]]"
   - "[[test_kubernetes]]"
+  - "[[test_packages]]"
   - "[[test_registry_graph]]"
   - "[[test_sandbox]]"
 ---

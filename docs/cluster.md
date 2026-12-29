@@ -91,7 +91,14 @@ What the manifests set up:
 - **Sandbox pods** get `activeDeadlineSeconds`, so Kubernetes stops them even if their executor dies. Their code is in a ConfigMap owned by the pod, deleted with it.
 - **Deployments** for Redis, agents, gateways and executors, all read-only, non-root, without capabilities, with the `RuntimeDefault` seccomp profile.
 
-Differences from the Docker sandbox: `sandbox.mounts` are not supported; `/tmp` is an in-memory `emptyDir` (not `noexec`); there is no per-pod PID limit unless the kubelet sets one (`podPidsLimit`); and the sandbox's stdout and stderr come back as one stream.
+Differences from the Docker sandbox: `sandbox.mounts` and `sandbox.packages` are not supported; `/tmp` is an in-memory `emptyDir` (not `noexec`); there is no per-pod PID limit unless the kubelet sets one (`podPidsLimit`); and the sandbox's stdout and stderr come back as one stream.
+
+To give sandboxes Python packages on Kubernetes, build an image with them, push it, and set `sandbox.image` to it:
+
+```dockerfile
+FROM python:3.12-slim
+RUN pip install --no-cache-dir --only-binary :all: pandas matplotlib
+```
 
 To use your own Redis, set `kubernetes.redis: false` and `bus.url` (and `bus.executor_url`), with ACL users like the ones `saf up` makes:
 

@@ -9,10 +9,13 @@ key belongs to SAF and has a safe default, so the smallest valid file is::
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any, Literal
 
+from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..providers import (
@@ -141,6 +144,9 @@ class SandboxConfig(_Strict):
     allow_runc: bool = False
     """Allow plain ``runc`` outside the ``local`` profile. Off by default."""
     image: str = "python:3.12-slim"
+    packages: list[str] = Field(default_factory=list)
+    """Python packages the code may import, such as ``pandas`` or ``numpy==2.2.*``. SAF
+    installs them on top of ``image`` once, before any sandbox starts (``docker`` only)."""
     network: Literal["none"] = "none"
     """Sandboxes never get a network. The field exists so the file says so."""
     user: str = "65534:65534"
@@ -150,6 +156,46 @@ class SandboxConfig(_Strict):
     """Copy mounts through a filter that drops credential files (``.env``, ``*.pem``, ...)."""
     allow_unsandboxed: bool = False
     """Let the ``subprocess`` backend run without bubblewrap. Only for tests."""
+
+    @field_validator("packages")
+    @classmethod
+    def _requirements(cls, v: list[str]) -> list[str]:
+        """Names and versions only. They go into a pip requirements file, where a line can
+        also be an option (``--index-url``), a URL or a path."""
+        out = []
+        for text in v:
+            try:
+                req = Requirement(text)
+            except InvalidRequirement as e:
+                raise ValueError(
+                    f"package {text!r} must be a name with an optional version, "
+                    "such as pandas or numpy==2.2.*"
+                ) from e
+            if req.url is not None:
+                raise ValueError(f"package {text!r} must come from the package index, not a URL")
+            if req.marker is not None:
+                # pip skips the package where the condition is false, without an error.
+                raise ValueError(f"package {text!r} must not have a condition (the part after `;`)")
+            out.append(str(req))
+        return sorted(set(out))
+
+    @model_validator(mode="after")
+    def _packages_need_docker(self) -> SandboxConfig:
+        if self.packages and self.backend != "docker":
+            raise ValueError(
+                "sandbox.packages needs backend: docker; the subprocess backend uses the "
+                "packages of this machine's Python"
+            )
+        return self
+
+    @property
+    def run_image(self) -> str:
+        """The image sandboxes run: ``image``, or the local one built from it with
+        ``packages``. Every SAF process works out the same name from the config."""
+        if not self.packages:
+            return self.image
+        key = json.dumps([self.image, self.packages])
+        return f"saf-sandbox:{hashlib.sha256(key.encode()).hexdigest()[:16]}"
 
 
 class RunPythonTool(_Strict):

@@ -10,6 +10,7 @@ depends_on:
   - "[[sandbox-base]]"
 tested_by:
   - "[[test_compose]]"
+  - "[[test_packages]]"
 ---
 
 One definition used on both sides: [[sandbox-engine]] sends `create_body` and [[dockerproxy-policy]] compares requests with the same constants. That is what stops the two from drifting apart.
