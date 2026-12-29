@@ -6,7 +6,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from ..approve import ask
+from ..approve import ask, visible
 from ..config.models import SAFConfig
 from ..display import Printer, live
 from ..outputs import OutputStore
@@ -51,7 +51,7 @@ async def chat_loop(
         try:
             await _turn(agent, turn, prompt, store, Printer("agent> "), stream)
         except Exception as e:  # show the error and keep the session
-            print(f"error: {turns.explain(e)}", file=sys.stderr)
+            print(f"error: {visible(turns.explain(e))}", file=sys.stderr)
             turn.pending = []
 
 

@@ -19,6 +19,7 @@ tests:
   - "[[conftest]]"
   - "[[gateway-app]]"
   - "[[gateway-package]]"
+  - "[[outputs]]"
 ---
 
 Needs `redis-server`; the whole file is skipped without it. Covers the races that matter: one approval used on two gateways, an atomic budget, a job taken over from a dead executor, and a long job that must not be taken from a live one. Also covers retrying after a failed approval turn and the required client token.

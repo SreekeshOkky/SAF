@@ -162,7 +162,7 @@ class DockerEngineBackend:
             stderr_truncated=err.cut,
             timed_out=timed_out or exit_code == 124,
             duration_ms=round((time.monotonic() - started) * 1000),
-            extra=bytes(out.extra),
+            extra=out.extra,
         )
 
     async def _start_and_wait(self, client: httpx.AsyncClient, cid: str) -> tuple[int, bool]:

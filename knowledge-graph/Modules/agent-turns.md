@@ -11,6 +11,7 @@ depends_on:
 tested_by:
   - "[[test_harness]]"
   - "[[test_history]]"
+  - "[[test_streaming]]"
 ---
 
 The state machine shared by [[agent-session]], [[agent-server]] and [[cluster-agent]]. A turn ends with an answer or with calls waiting for a person, and `answer` resumes it only when there is a decision for exactly the pending calls.

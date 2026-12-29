@@ -107,6 +107,18 @@ def build_model(config: SAFConfig, gateway: Path | Link) -> Model:
     )
 
 
+def _file_names(files: list[dict[str, Any]], limit: int = 2000) -> str:
+    """The code chose the names, so they are cut like its other output."""
+    names: list[str] = []
+    for f in files:
+        name = f"{f['path'].partition('/')[2]} ({f['bytes']} bytes)"
+        if names and sum(map(len, names)) + len(name) > limit:
+            names.append(f"and {len(files) - len(names)} more")
+            break
+        names.append(name)
+    return ", ".join(names)
+
+
 def format_result(result: dict[str, Any]) -> str:
     parts = [f"exit code: {result.get('exit_code')}"]
     if result.get("timed_out"):
@@ -117,8 +129,7 @@ def format_result(result: dict[str, Any]) -> str:
             note = " (cut at the output limit)" if result.get(f"{stream}_truncated") else ""
             parts.append(f"{stream}{note}:\n{text}")
     if files := result.get("files"):
-        names = ", ".join(f"{f['path'].partition('/')[2]} ({f['bytes']} bytes)" for f in files)
-        parts.append(f"files given to the user: {names}")
+        parts.append(f"files given to the user: {_file_names(files)}")
     if notes := result.get("file_notes"):
         parts.append("files not given to the user:\n" + "\n".join(notes))
     return "\n".join(parts)

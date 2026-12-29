@@ -8,13 +8,13 @@ import unicodedata
 from typing import Any
 
 
-def _visible(text: str) -> str:
+def visible(text: str, keep: str = "\n") -> str:
     """Escape characters that could hide or rewrite what the person reads: control
     characters (terminal escapes, carriage returns) and invisible format characters
-    (bidi overrides, zero-width spaces). Newlines stay."""
+    (bidi overrides, zero-width spaces). The characters in ``keep`` stay."""
     out = []
     for ch in text:
-        if ch != "\n" and unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp"):
+        if ch not in keep and unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp"):
             out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
         else:
             out.append(ch)
@@ -25,7 +25,7 @@ def show(call: dict[str, Any]) -> str:
     """The whole call, as the person must see it. Nothing is cut: a person approves
     only what they were shown."""
     args = json.dumps(call.get("args"), indent=2, ensure_ascii=False)
-    return f"\nThe agent wants to call {_visible(str(call.get('tool')))} with:\n{_visible(args)}"
+    return f"\nThe agent wants to call {visible(str(call.get('tool')))} with:\n{visible(args)}"
 
 
 def ask(pending: list[dict[str, Any]]) -> dict[str, bool]:
