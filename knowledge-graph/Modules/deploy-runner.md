@@ -11,4 +11,4 @@ depends_on:
 tested_by: []
 ---
 
-Runs Compose on the files that [[deploy-compose]] wrote to `.saf/`. The image is built once, on the service that carries the build section. `saf down`, `logs` and `status` need `.saf/compose.yaml` from an earlier `saf up`.
+Runs Compose on the files that [[deploy-compose]] wrote to `.saf/`. The image is built once, on the service that carries the build section, without a build record (`BUILDX_NO_DEFAULT_ATTESTATIONS`): the record holds a time, so an unchanged image would get a new id and some Compose versions would replace every service. `saf down`, `logs` and `status` need `.saf/compose.yaml` from an earlier `saf up`.
