@@ -33,6 +33,9 @@ def up(rendered: Rendered, config: SAFConfig, build: bool = True, wait: bool = T
     env = dict(os.environ)
     if build and config.compose.build:
         env.setdefault("DOCKER_BUILDKIT", "1")
+        # The build record holds a time, so with it an unchanged image gets a new id each time,
+        # and some Compose versions (5.1.3) then replace every service.
+        env.setdefault("BUILDX_NO_DEFAULT_ATTESTATIONS", "1")
         built = [n for n, s in rendered.compose["services"].items() if "build" in s]
         r = subprocess.run([*base, "build", *built], env=env)
         if r.returncode != 0:
