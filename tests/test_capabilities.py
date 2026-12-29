@@ -74,6 +74,13 @@ def test_a_workspace_elsewhere_is_not_called_out(cap):
     assert not any("outside the sandbox" in w for w in cfg(cap).warnings)
 
 
+@pytest.mark.parametrize("name", ["Coder", "FileSystem", "Freehand", "Shell"])
+def test_a_working_dir_is_the_host_whatever_harness_is_installed(name):
+    # Asked directly: Freehand came with pydantic-ai-harness 1.1, so validate refuses it before.
+    assert capabilities.on_host({"capabilities": [{name: {"working_dir": "."}}]}) == [name]
+    assert capabilities.on_host({"capabilities": [name]}) == []
+
+
 def test_the_long_form_of_a_capability_loads(tmp_path):
     cap = {"name": "Thinking", "arguments": {"effort": "low"}}
     build_agent(cfg(cap).config, tmp_path / "gateway.sock")

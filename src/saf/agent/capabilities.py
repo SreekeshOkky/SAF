@@ -29,7 +29,7 @@ _WRAPPERS = {"PrefixTools": "capability"}
 # Workspaces that are this machine itself, and the capabilities that make one of their own
 # when they are given a ``working_dir``. Sandbox and SSH workspaces take one too, elsewhere.
 _HOST_WORKSPACES = ("LocalWorkspace", "WindowsWorkspace")
-_TAKE_WORKING_DIR = ("Coder", "FileSystem", "Shell")
+_TAKE_WORKING_DIR = ("Coder", "FileSystem", "Freehand", "Shell")
 
 
 def specs_in(agent: dict[str, Any]) -> list[CapabilitySpec]:
