@@ -146,8 +146,9 @@ def create_client_app(
         return response
 
     def _with_files(sid: str, response: Response, before: list[dict[str, Any]]) -> Response:
-        """Add the files this step's sandboxes left, read from the folder, not from the agent."""
-        if outputs is None or response.status_code != 200:
+        """Add the files this step's sandboxes left, read from the folder, not from the agent.
+        A step that failed may have left some too."""
+        if outputs is None:
             return response
         try:
             data = json.loads(response.body)
@@ -155,7 +156,10 @@ def create_client_app(
             return response
         if not isinstance(data, dict):
             return response
-        return JSONResponse({**data, "files": outputs.new_since(sid, before)})
+        files = outputs.new_since(sid, before)
+        if response.status_code != 200 and not files and "files" not in data:
+            return response
+        return JSONResponse({**data, "files": files}, response.status_code)
 
     @app.post("/v1/sessions")
     async def new_session():

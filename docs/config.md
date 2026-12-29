@@ -54,10 +54,10 @@ Provider aliases such as `google-gla` or `openai-chat` are read as their provide
 | `mounts` | `[]` | `{src, dst}` pairs, always read-only. `src` is relative to the config file and must exist. |
 | `scrub` | `true` | Copy mounts without credential files (`.env`, `.envrc`, `*.pem`, `credentials`, ...), credential folders (`.aws`, `.ssh`, `.config/gcloud`, `.config/gh`, ...) and symlinks, matching names case-insensitively. A mount that is itself inside a credential folder is refused. With `false`, `src` is bind-mounted as is and must be readable by `user`. |
 | `files` | off | `true`, or the settings below, to keep files the code writes. |
-| `files.dir` | `./outputs` | Where they are kept, relative to the config file. It may not hold the config or overlap a mount. |
+| `files.dir` | `./outputs` | Where they are kept, relative to the config file. It may not hold the config, overlap a mount, `.saf`, the audit log or a secret file, or be inside a folder for credentials such as `~/.ssh`. |
 | `files.max_files` | `20` | Files per run. |
-| `files.max_bytes` | `10MiB` | Bytes per run, all files together. At most `100MiB`; `limits.tmp` applies as well. |
-| `files.max_total` | `1GiB` | Bytes in `files.dir`. When it is full, new files are refused until you clear it. |
+| `files.max_bytes` | `10MiB` | Bytes per run, all files together. At most `32MiB`, because the executor holds them in memory; `limits.tmp` applies as well. |
+| `files.max_total` | `1GiB` | Bytes in `files.dir`, at least `1MiB`. Each file and folder counts as at least 4 KiB. When it is full, new files are refused until you clear it. |
 | `allow_unsandboxed` | `false` | Let the subprocess backend run without bubblewrap. Tests only. |
 
 ### `sandbox.files`
@@ -69,7 +69,7 @@ sandbox:
 
 The model is told to write files for you, such as charts and CSVs, to `/tmp/output`. After each run SAF copies them to `outputs/<session>/<run>/`, and `saf chat` and `saf run` print where each one is. The model gets only the names; later runs can't read the files.
 
-With `saf up`, each reply of the client API also lists the files its runs made, as `"files": [{"path": "<run>/<name>", "bytes": 123}]`. `GET /v1/sessions/<id>/files` lists all of a session's files (the newest 1,000), and `GET /v1/sessions/<id>/files/<path>` downloads one. Both work until the session ends. The copies in the folder stay until you delete them.
+With `saf up`, each reply of the client API also lists the files its runs made (an error reply too, if there are any), as `"files": [{"path": "<run>/<name>", "bytes": 123}]`. `GET /v1/sessions/<id>/files` lists all of a session's files (the newest 1,000), and `GET /v1/sessions/<id>/files/<path>` downloads one. Both work until the session ends. The copies in the folder stay until you delete them.
 
 - Links, sockets and names that could leave the folder are refused, and the model is told what was left out.
 - Files written before a time limit stopped the code are kept.

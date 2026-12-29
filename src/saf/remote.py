@@ -29,12 +29,14 @@ class StackClient:
         self.url = f"http://{host}:{config.gateway.port}"
         self.http = httpx.Client(base_url=self.url, headers=headers, timeout=timeout)
 
-    def _json(self, response: httpx.Response) -> Any:
+    def _json(self, response: httpx.Response, session: str = "") -> Any:
         try:
             data = response.json()
         except ValueError:
             data = {"error": response.text}
         if response.status_code >= 400:
+            if session and isinstance(data, dict):
+                self.show_files(session, data)
             raise RuntimeError(data.get("error", data) if isinstance(data, dict) else data)
         return data
 
@@ -43,12 +45,14 @@ class StackClient:
 
     def send(self, session: str, prompt: str) -> Any:
         return self._json(
-            self.http.post(f"/v1/sessions/{session}/messages", json={"prompt": prompt})
+            self.http.post(f"/v1/sessions/{session}/messages", json={"prompt": prompt}),
+            session,
         )
 
     def approve(self, session: str, decisions: dict[str, bool]) -> Any:
         return self._json(
-            self.http.post(f"/v1/sessions/{session}/approvals", json={"decisions": decisions})
+            self.http.post(f"/v1/sessions/{session}/approvals", json={"decisions": decisions}),
+            session,
         )
 
     def turn(self, session: str, prompt: str) -> Any:

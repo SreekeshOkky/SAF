@@ -21,9 +21,9 @@ from saf.executor.app import Job
 from saf.gateway.client import create_client_app
 from saf.gateway.tools import SessionState
 from saf.gateway.usage import Budget
-from saf.outputs import OutputStore
+from saf.outputs import BLOCK, OutputStore
 from saf.sandbox.engine import DockerEngineBackend
-from saf.sandbox.files import Capture, FileChannel, safe_name
+from saf.sandbox.files import Capture, FileChannel, cap_notes, safe_name
 from saf.sandbox.spec import create_body
 
 from .conftest import requires_bwrap, requires_docker
@@ -101,8 +101,20 @@ def test_forged_lines_cannot_break_the_limits(tmp_path):
     assert "some may be missing" in notes[-1]  # no last line
 
 
+def test_notes_about_forged_files_do_not_reach_the_model_unbounded(tmp_path):
+    channel = FileChannel(config_with(tmp_path, {"max_files": 2}).sandbox)
+    forged = [line("../" + "x" * 5000, b""), line("/".join(["y" * 190] * 8), b"")] * 5000
+    files, notes = channel.read(b"".join(forged) + END)
+    assert len(files) == 2 and len(notes) < 200  # it stopped reading
+    text = format_result({"exit_code": 0, "stdout": "", "file_notes": cap_notes(notes)})
+    assert len(text) < 7000 and "more" in text.splitlines()[-1]
+    many = [{"path": f"run/{'z' * 200}{i}", "bytes": 0} for i in range(1000)]
+    text = format_result({"exit_code": 0, "stdout": "", "files": many})
+    assert len(text) < 2500 and text.endswith("more")
+
+
 def test_store_never_follows_links_or_leaves_its_folder(tmp_path):
-    store = OutputStore(tmp_path / "out", 100)
+    store = OutputStore(tmp_path / "out", 1 << 20)
     (tmp_path / "secret").write_text("key")
     [saved], notes = store.save("s1", [("a/b.txt", b"hello")])
     assert notes == [] and store.list("s1") == [saved]
@@ -122,13 +134,21 @@ def test_store_never_follows_links_or_leaves_its_folder(tmp_path):
 
 
 def test_store_stops_when_full_and_on_clashing_names(tmp_path):
-    store = OutputStore(tmp_path / "out", 10)
-    saved, notes = store.save("s", [("a", b"12345678"), ("b", b"123"), ("a", b"1"), ("a/c", b"1")])
-    assert [f["bytes"] for f in saved] == [8] and len(notes) == 3 and "full" in notes[0]
+    store = OutputStore(tmp_path / "out", 6 * BLOCK)  # two folders, and four blocks of files
+    first = [("a", b"1" * (BLOCK + 1)), ("b", b"1" * (3 * BLOCK)), ("a", b"1"), ("a/c", b"")]
+    saved, notes = store.save("s", first)
+    assert [f["bytes"] for f in saved] == [BLOCK + 1] and len(notes) == 3 and "full" in notes[0]
     saved, notes = store.save("other", [("x", b"123")])  # the limit is for the whole folder
     assert saved == [] and "full" in notes[0]
     with pytest.raises(ValueError):
         store.save("../up", [("x", b"")])
+
+
+def test_empty_files_and_folders_are_not_free(tmp_path):
+    store = OutputStore(tmp_path / "out", 100 * BLOCK)
+    for _ in range(3):
+        store.save("s", [(f"{i}/a/b/c", b"") for i in range(1000)])
+    assert 90 < len(list((tmp_path / "out").rglob("*"))) <= 100
 
 
 # ---- configuration ------------------------------------------------------------
@@ -150,6 +170,17 @@ def test_files_leave_the_container_shape_alone(tmp_path):
 def test_the_folder_may_not_hold_the_config(tmp_path, folder):
     with pytest.raises(ConfigError, match="holds this config"):
         config_with(tmp_path, {"dir": folder})
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [".saf", ".saf/x", "audit", "keys", "/etc/x", "home", "home/.ssh", "home/.config/gh/x"],
+)
+def test_the_folder_may_not_be_one_with_keys_or_logs(tmp_path, monkeypatch, folder):
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    with pytest.raises(ConfigError, match=r"sandbox\.files\.dir .*(overlaps|holds|not a folder)"):
+        config_with(tmp_path, {"dir": folder}, credentials={"anthropic": {"file": "keys/a"}})
 
 
 @pytest.mark.parametrize("folder", ["data", "data/out", "outer"])
@@ -198,11 +229,14 @@ def test_what_the_model_sees(tmp_path):
 
 
 async def test_client_api_serves_files_and_ignores_what_the_agent_claims(tmp_path):
-    store = OutputStore(tmp_path / "out", 1000)
+    store = OutputStore(tmp_path / "out", 1 << 20)
 
     def agent(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/sessions":
             return httpx.Response(200, json={"session_id": "s1"})
+        if b"fail" in request.content:
+            store.save("s1", [("chart.png", b"png")])
+            return httpx.Response(502, json={"error": "the model failed"})
         store.save("s1", [("page.html", b"<script>")])
         claimed = [{"path": "../../etc/passwd", "bytes": 1}]
         return httpx.Response(200, json={"status": "done", "output": "ok", "files": claimed})
@@ -231,6 +265,9 @@ async def test_client_api_serves_files_and_ignores_what_the_agent_claims(tmp_pat
         assert len((await c.get("/v1/sessions/s1/files")).json()) == 2
         store.save("s2", [("a", b"1")])
         assert (await c.get("/v1/sessions/s2/files")).status_code == 404  # not a known session
+        failed = await c.post("/v1/sessions/s1/messages", json={"prompt": "fail"})
+        assert failed.status_code == 502 and failed.json()["error"] == "the model failed"
+        assert [f["path"].partition("/")[2] for f in failed.json()["files"]] == ["chart.png"]
 
 
 # ---- real sandboxes -----------------------------------------------------------
