@@ -8,6 +8,7 @@ source:
 tests:
   - "[[config-package]]"
   - "[[deploy-compose]]"
+  - "[[deploy-runner]]"
 ---
 
-Fails after a change to `uv.lock` until `uv run scripts/image_lock.py` is run. The stack tests check the versions inside the built image.
+Fails after a change to `uv.lock` until `uv run scripts/image_lock.py` is run. `.github/workflows/update-packages.yml` updates both once a week, in one pull request. The stack tests check the versions inside the built image.

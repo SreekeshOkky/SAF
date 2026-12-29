@@ -294,7 +294,7 @@ uv run pytest -q        # sandbox tests skip if Docker or bubblewrap are missing
 uvx ruff check src tests
 ```
 
-After a change to `uv.lock`, run `uv run scripts/image_lock.py`: the SAF image is built from the lists it writes.
+After a change to `uv.lock`, run `uv run scripts/image_lock.py`: the SAF image is built from the lists it writes. The image gets a newer package, security fixes included, only when `uv.lock` changes. A weekly workflow ([update-packages.yml](.github/workflows/update-packages.yml)) opens a pull request with the newest versions. For that, turn on "Allow GitHub Actions to create and approve pull requests" under Settings > Actions > General.
 
 `tests/test_stack.py` brings up a real stack with `saf up` and runs escape tests from inside it: code in a sandbox, a compromised agent container and a compromised executor container each try to get past the next boundary. It needs Docker with gVisor and is skipped otherwise. Behind a TLS-inspecting proxy, set `SAF_BUILD_CA_CERT` to its CA file so the image build can install packages.
 

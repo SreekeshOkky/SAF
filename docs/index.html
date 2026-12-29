@@ -664,7 +664,7 @@ function build(s){
   env.forEach(e=>c.push(e==='SAF_CLIENT_TOKEN'?'export SAF_CLIENT_TOKEN=$(openssl rand -hex 16)':`export ${e}=...`));
   if(c.length)c.push('');
   c.push('uv run saf validate config.yaml');
-  if(k8s)c.push('docker build -t ghcr.io/YOU/saf-agent:0.1.0 .','docker push ghcr.io/YOU/saf-agent:0.1.0','uv run saf k8s config.yaml','kubectl apply -f .saf/k8s/saf.yaml','kubectl apply -f .saf/k8s/secrets.yaml','kubectl -n saf port-forward svc/saf-gateway 8080');
+  if(k8s)c.push('docker build --pull -t ghcr.io/YOU/saf-agent:0.1.0 .','docker push ghcr.io/YOU/saf-agent:0.1.0','uv run saf k8s config.yaml','kubectl apply -f .saf/k8s/saf.yaml','kubectl apply -f .saf/k8s/secrets.yaml','kubectl -n saf port-forward svc/saf-gateway 8080');
   else{if(code&&code!=='bwrap')c.push('uv run saf doctor config.yaml');if(stack)c.push('uv run saf up config.yaml')}
   if(s.graph&&!k8s)c.push('uv run saf graph load inventory.yaml config.yaml');
   if(!k8s)c.push('uv run saf chat config.yaml');

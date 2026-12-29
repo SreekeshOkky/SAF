@@ -56,9 +56,11 @@ Put a load balancer in front of the gateway ports, or point clients at any one o
 1. Build the SAF image and push it where your cluster can pull it:
 
    ```bash
-   docker build -t ghcr.io/you/saf-agent:0.1.0 .
+   docker build --pull -t ghcr.io/you/saf-agent:0.1.0 .
    docker push ghcr.io/you/saf-agent:0.1.0
    ```
+
+   `--pull` gets the newest `python:3.12-slim`, with its security fixes, instead of one from an earlier build.
 
 2. Install gVisor on the nodes ([guide](https://gvisor.dev/docs/user_guide/containerd/quick_start/)), or use a platform that has it, such as GKE Sandbox (then set `create_runtime_class: false`).
 

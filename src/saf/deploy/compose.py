@@ -51,6 +51,8 @@ VOLUMES = {
     "docker": ("docker-proxy", "executor"),  # docker.sock, made by the Docker proxy
 }
 
+# `saf up` fetches it again before each build, for its security fixes.
+BASE_IMAGE = "python:3.12-slim"
 # Both take every package at the version and hash in uv.lock, through the lists that
 # scripts/image_lock.py writes to deploy/image.
 _PIP = """\
@@ -58,7 +60,7 @@ RUN --mount=type=secret,id=build_ca,required=false \\
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
     pip install --no-cache-dir --disable-pip-version-check """
 DOCKERFILE_FROM_SOURCE = f"""\
-FROM python:3.12-slim AS build
+FROM {BASE_IMAGE} AS build
 COPY src/saf/deploy/image/build-requirements.txt /lock/
 {_PIP}--require-hashes -r /lock/build-requirements.txt
 # Only what the package needs: never a developer's .env or other local files.
@@ -66,7 +68,7 @@ COPY pyproject.toml README.md LICENSE NOTICE /src/
 COPY src /src/src
 RUN pip wheel --no-index --no-deps --no-build-isolation -w /wheel /src
 
-FROM python:3.12-slim
+FROM {BASE_IMAGE}
 COPY src/saf/deploy/image/requirements.txt /lock/
 {_PIP}--require-hashes -r /lock/requirements.txt
 COPY --from=build /wheel /wheel
@@ -74,7 +76,7 @@ RUN pip install --no-cache-dir --no-index --no-deps /wheel/*.whl
 ENTRYPOINT ["saf"]
 """
 DOCKERFILE_FROM_PYPI = f"""\
-FROM python:3.12-slim
+FROM {BASE_IMAGE}
 COPY requirements.txt /lock/
 {_PIP}--require-hashes -r /lock/requirements.txt
 {_PIP}--no-deps "saf-agent=={__version__}"

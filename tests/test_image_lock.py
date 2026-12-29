@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from saf.config import parse_config
-from saf.deploy import compose
+from saf.deploy import compose, runner
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,3 +65,24 @@ def test_an_installed_saf_builds_from_the_same_list(tmp_path, monkeypatch):
     assert [p.name for p in context.iterdir()] == ["requirements.txt"]
     list_ = (compose.IMAGE_LISTS / "requirements.txt").read_text()
     assert (context / "requirements.txt").read_text() == list_
+
+
+@pytest.mark.parametrize("registry", [True, False])
+def test_up_gets_the_newest_base_image_but_works_without_a_registry(
+    tmp_path, monkeypatch, capsys, registry
+):
+    log = tmp_path / "log"
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    pull = "true" if registry else "{ echo 'toomanyrequests: slow down' >&2; exit 1; }"
+    docker.write_text(f'#!/bin/sh\necho "$@" >> {log}\n[ "$1" != pull ] || {pull}\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}:/usr/bin:/bin")
+    data = {"profile": "compose", "agent": {"model": "anthropic:x"}}
+    data["gateway"] = {"upstreams": {"anthropic": {"requires_key": False}}}
+    config = parse_config(data, base_dir=tmp_path, check_credentials=False).config
+    runner.up(compose.render(config, data), config)
+    calls = [x for x in log.read_text().splitlines() if "version" not in x]
+    assert calls[0] == "pull --quiet python:3.12-slim"
+    assert " build " in calls[1] and " up " in calls[2]
+    assert ("toomanyrequests" in capsys.readouterr().err) != registry

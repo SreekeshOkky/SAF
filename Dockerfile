@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # The SAF image for clusters you deploy yourself (`saf k8s`); `saf up` builds the same one.
-#   docker build -t ghcr.io/<you>/saf-agent:<version> .
+#   docker build --pull -t ghcr.io/<you>/saf-agent:<version> .
 FROM python:3.12-slim AS build
 COPY src/saf/deploy/image/build-requirements.txt /lock/
 RUN --mount=type=secret,id=build_ca,required=false \
