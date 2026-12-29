@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse, Response
 
 from ..audit import AuditLog
 from ..outputs import OutputStore
+from ..streaming import TURN_TIMEOUT, Emit, ask_agent, no_reply, respond
 from .tools import SessionState
 from .usage import Budget
 
@@ -76,7 +77,7 @@ def create_client_app(
     client = httpx.AsyncClient(
         transport=transport or httpx.AsyncHTTPTransport(uds=str(agent_socket)),
         base_url=AGENT_HOST,
-        timeout=httpx.Timeout(900.0, connect=5.0),
+        timeout=httpx.Timeout(TURN_TIMEOUT, connect=5.0),
     )
 
     @asynccontextmanager
@@ -102,23 +103,29 @@ def create_client_app(
                 return JSONResponse({"error": refused}, 403)
         return await call_next(request)
 
-    async def forward(method: str, path: str, body: bytes | None = None) -> Response:
+    async def forward(
+        method: str, path: str, body: bytes = b"", emit: Emit | None = None
+    ) -> Response:
         started = time.monotonic()
         try:
-            r = await client.request(
-                method, path, content=body, headers={"content-type": "application/json"}
-            )
+            if method == "POST":
+                status, data = await ask_agent(client, path, body, emit)
+            else:
+                r = await client.request(method, path)
+                status, data = r.status_code, r.json()
+        except ValueError:
+            status, data = 502, {"error": "the agent's reply was not JSON"}
         except httpx.HTTPError as e:
             audit.write("client.error", method=method, path=path, error=type(e).__name__)
-            return JSONResponse({"error": "the agent is not reachable"}, 502)
+            return JSONResponse({"error": no_reply(e, "the agent is not reachable")}, 502)
         audit.write(
             "client.request",
             method=method,
             path=path,
-            status=r.status_code,
+            status=status,
             ms=round((time.monotonic() - started) * 1000),
         )
-        return Response(r.content, status_code=r.status_code, media_type="application/json")
+        return JSONResponse(data, status)
 
     @app.get("/health")
     async def health():
@@ -188,9 +195,14 @@ def create_client_app(
             return bad
         if gone := await _gone(sid):
             return gone
-        before = outputs.list(sid) if outputs else []
-        response = await forward("POST", f"/sessions/{sid}/messages", await request.body())
-        return _with_files(sid, _record(sid, response), before)
+        body = await request.body()
+
+        async def step(emit: Emit | None) -> Response:
+            before = outputs.list(sid) if outputs else []
+            response = await forward("POST", f"/sessions/{sid}/messages", body, emit)
+            return _with_files(sid, _record(sid, response), before)
+
+        return await respond(request, step)
 
     @app.post("/v1/sessions/{sid}/approvals")
     async def approve(sid: str, request: Request):
@@ -217,13 +229,17 @@ def create_client_app(
             denied=sorted(k for k, v in decisions.items() if not v),
         )
         body = json.dumps({"decisions": decisions}).encode()
-        before = outputs.list(sid) if outputs else []
-        response = await forward("POST", f"/sessions/{sid}/approvals", body)
-        if response.status_code not in (200, 409):
-            # The resumed run failed and the agent rolled the turn back, so these
-            # approvals can't be used any more; the client sends the prompt again.
-            state.drop(sid)
-        return _with_files(sid, _record(sid, response), before)
+
+        async def step(emit: Emit | None) -> Response:
+            before = outputs.list(sid) if outputs else []
+            response = await forward("POST", f"/sessions/{sid}/approvals", body, emit)
+            if response.status_code not in (200, 409):
+                # The resumed run failed and the agent rolled the turn back, so these
+                # approvals can't be used any more; the client sends the prompt again.
+                state.drop(sid)
+            return _with_files(sid, _record(sid, response), before)
+
+        return await respond(request, step)
 
     @app.get("/v1/sessions/{sid}/files")
     async def list_files(sid: str):

@@ -7,13 +7,27 @@ The caller shows those calls, collects yes or no for each, and resumes.
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, RunContext, ToolDenied
+from pydantic_ai.agent import EventStreamHandler
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import (
+    AgentStreamEvent,
+    FunctionToolCallEvent,
+    ModelMessage,
+    ModelResponseRejectedEvent,
+    NativeToolCallPart,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPart,
+    TextPartDelta,
+)
 from pydantic_core import to_jsonable_python
+
+from ..streaming import Emit
 
 
 class TurnStateError(ValueError):
@@ -74,8 +88,41 @@ def _finish(turn: Turn, result: Any) -> dict[str, Any]:
     return {"status": "done", "output": to_jsonable_python(output), "usage": _usage(result)}
 
 
+def _stream_to(emit: Emit | None) -> EventStreamHandler[Any] | None:
+    """A Pydantic AI handler that passes on text and tool names. Giving one to a run makes
+    it ask the model for a streamed reply."""
+    if emit is None:
+        return None
+
+    async def handler(_: RunContext[Any], events: AsyncIterable[AgentStreamEvent]) -> None:
+        # One model response. Its text parts are one answer, unless the provider ran a tool
+        # of its own between them, so they are one block here as well.
+        started = False
+        async for e in events:
+            if isinstance(e, PartStartEvent) and isinstance(e.part, NativeToolCallPart):
+                started = False
+            elif isinstance(e, PartStartEvent) and isinstance(e.part, TextPart):
+                if not started:
+                    emit("start", {})
+                started = True
+                if e.part.content:
+                    emit("text", {"text": e.part.content})
+            elif isinstance(e, PartDeltaEvent) and isinstance(e.delta, TextPartDelta):
+                emit("text", {"text": e.delta.content_delta})
+            elif isinstance(e, FunctionToolCallEvent) and e.args_valid:
+                emit("tool", {"tool": e.part.tool_name})
+            elif isinstance(e, ModelResponseRejectedEvent):
+                emit("retry", {})
+
+    return handler
+
+
 async def send(
-    agent: Agent[Any, Any], turn: Turn, prompt: str, approval_timeout: float | None = None
+    agent: Agent[Any, Any],
+    turn: Turn,
+    prompt: str,
+    approval_timeout: float | None = None,
+    emit: Emit | None = None,
 ) -> dict[str, Any]:
     """Start a turn. One left waiting for longer than ``approval_timeout`` is dropped first:
     its approvals have expired, so nothing else could end it."""
@@ -88,10 +135,15 @@ async def send(
     if turn.pending:
         raise TurnStateError("answer the pending approvals first")
     turn.start = len(turn.history)
-    return _finish(turn, await agent.run(prompt, message_history=turn.history))
+    result = await agent.run(
+        prompt, message_history=turn.history, event_stream_handler=_stream_to(emit)
+    )
+    return _finish(turn, result)
 
 
-async def answer(agent: Agent[Any, Any], turn: Turn, decisions: dict[str, bool]) -> dict[str, Any]:
+async def answer(
+    agent: Agent[Any, Any], turn: Turn, decisions: dict[str, bool], emit: Emit | None = None
+) -> dict[str, Any]:
     """Resume a paused turn. Every pending call needs a decision."""
     ids = {p["id"] for p in turn.pending}
     if not ids:
@@ -105,7 +157,11 @@ async def answer(agent: Agent[Any, Any], turn: Turn, decisions: dict[str, bool])
         }
     )
     try:
-        result = await agent.run(message_history=turn.history, deferred_tool_results=results)
+        result = await agent.run(
+            message_history=turn.history,
+            deferred_tool_results=results,
+            event_stream_handler=_stream_to(emit),
+        )
     except BaseException:
         # Roll the whole turn back, so the session can take a new prompt. Tools that
         # were approved may already have run; the history no longer shows them.

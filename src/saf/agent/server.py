@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
@@ -24,6 +24,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 
 from ..config.models import SAFConfig
 from ..gateway.egress import relay_tcp_to_unix
+from ..streaming import respond
 from . import turns
 from .builder import CURRENT_SESSION, build_agent
 
@@ -121,11 +122,21 @@ def create_app(
         return reply
 
     @app.post("/sessions/{sid}/messages")
-    async def message(sid: str, body: Message):
-        return await run_turn(sid, lambda turn: turns.send(agent, turn, body.prompt, wait))
+    async def message(sid: str, body: Message, request: Request):
+        return await respond(
+            request,
+            lambda emit: run_turn(
+                sid, lambda turn: turns.send(agent, turn, body.prompt, wait, emit)
+            ),
+        )
 
     @app.post("/sessions/{sid}/approvals")
-    async def approvals(sid: str, body: Decisions):
-        return await run_turn(sid, lambda turn: turns.answer(agent, turn, body.decisions))
+    async def approvals(sid: str, body: Decisions, request: Request):
+        return await respond(
+            request,
+            lambda emit: run_turn(
+                sid, lambda turn: turns.answer(agent, turn, body.decisions, emit)
+            ),
+        )
 
     return app

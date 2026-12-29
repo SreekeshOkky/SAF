@@ -19,6 +19,7 @@ tested_by:
   - "[[test_files]]"
   - "[[test_harness]]"
   - "[[test_packages]]"
+  - "[[test_streaming]]"
 ---
 
 Turns the config's `agent:` block into a Pydantic AI agent. Every model provider gets the gateway as its base URL and `PLACEHOLDER_KEY` as its key, so the agent process never needs a real one ([[Key Injection]]). Providers that Pydantic AI does not know, and xAI, are reached through the OpenAI-compatible client. Groq's SDK accepts only `httpx` clients, so it gets one; every other provider uses `httpx2`.

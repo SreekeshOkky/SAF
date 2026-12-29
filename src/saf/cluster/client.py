@@ -9,6 +9,7 @@ agent nodes keep nothing between requests.
 from __future__ import annotations
 
 import hmac
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -24,9 +25,9 @@ from ..agent.link import NODE_TOKEN_HEADER
 from ..audit import AuditLog
 from ..gateway.client import _bad_session
 from ..outputs import OutputStore
+from ..streaming import TURN_TIMEOUT, Emit, ask_agent, no_reply, respond
 from .store import RedisBudget, RedisState
 
-TURN_TIMEOUT = 900.0
 LOCK_SLACK = 120.0
 
 
@@ -63,7 +64,9 @@ def create_cluster_client_app(
                 return JSONResponse({"error": "missing or wrong bearer token"}, 401)
         return await call_next(request)
 
-    async def turn(sid: str, body: dict[str, Any]) -> JSONResponse | dict[str, Any]:
+    async def turn(
+        sid: str, body: dict[str, Any], emit: Emit | None
+    ) -> JSONResponse | dict[str, Any]:
         """Run one step of a session's turn on some agent node, under the session lock."""
         if not await state.known(sid):
             return JSONResponse({"error": "unknown session"}, 404)
@@ -111,19 +114,15 @@ def create_cluster_client_app(
                 return JSONResponse(data, status)
 
             try:
-                r = await agents.post("/turn", json=payload)
+                status, data = await ask_agent(agents, "/turn", json.dumps(payload).encode(), emit)
             except httpx.HTTPError as e:
                 await roll_back()
                 audit.write("client.error", session=sid, error=type(e).__name__)
-                return failed({"error": "no agent node is reachable"}, 502)
-            try:
-                data = r.json()
-            except ValueError:
-                data = {"error": r.text[:500]}
-            if r.status_code != 200:
+                return failed({"error": no_reply(e, "no agent node is reachable")}, 502)
+            if status != 200:
                 await roll_back()
-                audit.write("client.request", session=sid, status=r.status_code)
-                return failed(data, r.status_code)
+                audit.write("client.request", session=sid, status=status)
+                return failed(data, status)
             try:
                 reply, new_history = data["reply"], data["history"]
                 new_pending = data.get("pending") or []
@@ -183,7 +182,7 @@ def create_cluster_client_app(
             assert isinstance(prompt, str) and 0 < len(prompt) <= 200_000
         except (ValueError, KeyError, TypeError, AssertionError):
             return JSONResponse({"error": 'body must be {"prompt": "..."}'}, 400)
-        return await turn(sid, {"prompt": prompt})
+        return await respond(request, lambda emit: turn(sid, {"prompt": prompt}, emit))
 
     @app.post("/v1/sessions/{sid}/approvals")
     async def approve(sid: str, request: Request):
@@ -201,7 +200,7 @@ def create_cluster_client_app(
             approved=sorted(k for k, v in decisions.items() if v),
             denied=sorted(k for k, v in decisions.items() if not v),
         )
-        return await turn(sid, {"decisions": decisions})
+        return await respond(request, lambda emit: turn(sid, {"decisions": decisions}, emit))
 
     @app.get("/v1/sessions/{sid}/files")
     async def list_files(sid: str):

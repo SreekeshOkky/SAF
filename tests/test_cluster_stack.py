@@ -173,6 +173,20 @@ def test_files_can_be_fetched_from_any_gateway(cluster):
     assert cluster.gw(2).get(f"/v1/sessions/{cluster.session(2)}/files").json() == []
 
 
+def test_replies_can_be_streamed(cluster):
+    session = cluster.session(1)
+    with cluster.gw(1).stream(
+        "POST",
+        f"/v1/sessions/{session}/messages",
+        json={"prompt": "RUN:\nprint(6 * 7)"},
+        headers={"accept": "text/event-stream"},
+    ) as r:
+        text = r.read().decode()
+    kinds = [line[7:] for line in text.splitlines() if line.startswith("event: ")]
+    assert kinds == ["tool", "start", "text", "done"], text
+    assert "42" in text and '"history"' not in text  # the agent's reply to the gateway has it
+
+
 def test_jobs_spread_across_executors(cluster):
     results = []
 

@@ -170,6 +170,37 @@ In the `compose` profile, approvals for gateway tools (GitHub and MCP) are enfor
 
 The client API's `POST /v1/sessions/{id}/approvals` needs one decision for each waiting call, or nothing is recorded. If the resumed run fails, the agent rolls the whole turn back and the approvals lapse: send the prompt again. Approved tools may already have run by then. `saf chat` and `saf run` show every call in full, with control and invisible characters escaped.
 
+## Streamed replies
+
+`saf chat` and `saf run` show the reply while the model writes it when the output is a terminal. `--no-stream` turns that off. When you pipe `saf run`, it prints only the final answer.
+
+Over the client API, send `Accept: text/event-stream` with `POST /v1/sessions/<id>/messages` or `/approvals`:
+
+```
+event: start
+data: {}
+
+event: text
+data: {"text": "The 50th prime"}
+
+event: tool
+data: {"tool": "run_python"}
+
+event: done
+data: {"status": "done", "output": "The 50th prime is 229.", "usage": {...}}
+```
+
+| Event | Meaning |
+| --- | --- |
+| `start` | A new block of text begins. The model often writes one before a tool call and one after. |
+| `text` | More of that block. |
+| `tool` | The agent calls a tool. If the tool needs approval, it has not run yet. |
+| `retry` | The last block was rejected, for example by an output check. The model answers again. |
+| `done` | The last event, with the same body as a reply without streaming, including `needs_approval`. |
+| `error` | The last event instead of `done`: `{"error": "...", "status": 502}`, with `files` if the turn left any. |
+
+An error in the first second, such as a session that waits for approvals, is a plain JSON reply with its own status code. Later ones are `error` events, because the reply has begun by then. A step that takes longer than 15 minutes ends with an error. Lines that start with `:` keep the connection open; ignore them. Closing the connection does not stop the turn: it runs to its end and stays in the session.
+
 ## `gateway`
 
 | Key | Default | Meaning |
