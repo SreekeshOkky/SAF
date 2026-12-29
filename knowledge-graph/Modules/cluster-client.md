@@ -12,6 +12,7 @@ depends_on:
   - "[[gateway-client]]"
   - "[[outputs]]"
   - "[[streaming]]"
+  - "[[tracing]]"
 tested_by:
   - "[[test_cluster]]"
 ---

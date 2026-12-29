@@ -218,6 +218,32 @@ Every model call carries the whole chat, so a long session would end with the mo
 
 For summaries written by a model, add a capability from `pydantic-ai-harness` such as `SummarizingCompaction` under `agent.capabilities`. It is asked first, and SAF shortens only if it does nothing. A `CompactionThreshold` there replaces `max_tokens`.
 
+## `tracing`
+
+Sends [OpenTelemetry](https://opentelemetry.io) traces to a collector, so you can see what the agent did in each turn: every model call and tool call, how long it took, its tokens and its errors. Off by default. Outside the SAF image, install the packages with `uv sync --extra tracing`.
+
+```yaml
+tracing:
+  endpoint: https://otel.example.com     # OTLP over HTTP; /v1/traces is added
+  headers:
+    authorization: {env: OTEL_AUTHORIZATION}   # the whole value, such as "Bearer ..."
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `endpoint` | | The collector's OTLP/HTTP address. A path is used as given; without one, `/v1/traces` is added. |
+| `headers` | none | Headers for the collector, each a secret reference. Only the gateway reads them. |
+| `content` | `false` | Also record prompts, answers, what tools were given and returned, and the text of errors. Without it a failed call shows only the kind of error; the audit log has the text. A value over 32,000 characters is shortened, the oldest messages first. They then leave your machine for the collector. |
+
+One trace covers one step of a session (a message, or the answers to approvals), with spans from two services:
+
+- `saf-gateway`: the turn, and what the gateway did itself, including model calls, tools, approvals and outbound connections, with the same fields as the audit log. The agent can't change or hide these.
+- `saf-agent`: the agent's own view, sent through the gateway. A compromised agent could make these up.
+
+Every span has `saf.session`, so you can find all the turns of a session. Outbound connections (`gateway egress.connect` and `egress.denied`) are the exception: they pass through the agent's proxy, which doesn't know the session, so each is a trace of its own. In the local profile there is no client API, so a trace starts with the agent's run. What happens inside a sandbox isn't traced; the span of the `run_python` call shows how long it took. A `traceparent` header on a client API request puts the turn in your own trace. When the collector is down, turns go on and the spans are lost; the audit log notes `trace.error` at most once a minute.
+
+In the `compose` and `cluster` profiles, `localhost` is the gateway's container. For a collector on your machine, use `http://host.docker.internal:4318` and `compose.extra_hosts: ["host.docker.internal:host-gateway"]`.
+
 ## `gateway`
 
 | Key | Default | Meaning |
@@ -225,6 +251,8 @@ For summaries written by a model, add a capability from `pydantic-ai-harness` su
 | `upstreams` | built in | Add or override a provider: `{url, auth_header, auth_scheme, default_env, requires_key, allowed_methods, allowed_paths}`. For a built-in provider, only the fields you give change. A new provider needs `url`. |
 | `audit.sink` | `jsonl` | `jsonl`, `stdout` or `none`. |
 | `audit.path` | `./var/audit` | Folder for `gateway.jsonl` and `executor.jsonl`. |
+| `audit.max_bytes` | `50MiB` | Start a new file when the log would pass this size. At least 10,000 bytes. |
+| `audit.keep` | `10` | Full files to keep, as `gateway.jsonl.1` (the newest), `gateway.jsonl.2` and so on. **Older ones are deleted**, so raise this or copy the files elsewhere if you must keep a longer record. |
 | `timeout` | `600s` | Upstream request timeout. |
 | `port` | `8080` | `compose`: the client API port on the host. |
 | `bind` | `127.0.0.1` | `compose`: the host address the client API is published on. |
@@ -263,6 +291,7 @@ Settings for `saf up`. All optional.
 | `memory` | `512m` | Memory limit for each SAF service container. |
 | `pids` | `256` | Process limit for each SAF service container. |
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
+| `logs.max_size`, `logs.max_files` | `10MiB`, `3` | How much Docker keeps of what each container prints (`saf logs`). `max_size` is at least 10,000 bytes. `logs: false` leaves it to your Docker daemon's settings, for example when it sends logs elsewhere. |
 | `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
 | `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 

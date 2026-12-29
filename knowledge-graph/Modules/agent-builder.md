@@ -13,6 +13,7 @@ depends_on:
   - "[[config-models]]"
   - "[[providers]]"
   - "[[sandbox-files]]"
+  - "[[tracing]]"
 tested_by:
   - "[[test_agent]]"
   - "[[test_capabilities]]"

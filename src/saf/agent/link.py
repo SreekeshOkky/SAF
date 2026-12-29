@@ -25,6 +25,9 @@ class Link:
     def headers(self) -> dict[str, str]:
         return {NODE_TOKEN_HEADER: self.token} if self.token else {}
 
+    def sync_transport(self) -> httpx.HTTPTransport:
+        return httpx.HTTPTransport(uds=str(self.socket) if self.socket is not None else None)
+
     def httpx_transport(self) -> httpx.AsyncHTTPTransport:
         if self.socket is not None:
             return httpx.AsyncHTTPTransport(uds=str(self.socket))

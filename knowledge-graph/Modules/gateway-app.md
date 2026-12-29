@@ -14,9 +14,11 @@ depends_on:
   - "[[gateway-tools]]"
   - "[[gateway-usage]]"
   - "[[providers]]"
+  - "[[tracing]]"
 tested_by:
   - "[[test_cluster]]"
   - "[[test_registry_graph]]"
+  - "[[test_tracing]]"
 ---
 
 The process that holds the keys. The model proxy checks the provider, the path, the session and the budget, in that order, then removes the agent's auth headers and adds the real key ([[Key Injection]]). Responses are streamed through while [[gateway-usage]] counts tokens; the count is added when the stream ends, so a call already in flight can overshoot a budget.

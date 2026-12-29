@@ -11,6 +11,7 @@ depends_on:
   - "[[agent-turns]]"
   - "[[config-models]]"
   - "[[streaming]]"
+  - "[[tracing]]"
 tested_by:
   - "[[test_cluster]]"
 ---

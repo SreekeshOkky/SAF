@@ -26,6 +26,7 @@ from ..audit import AuditLog
 from ..gateway.client import _bad_session
 from ..outputs import OutputStore
 from ..streaming import TURN_TIMEOUT, Emit, ask_agent, no_reply, respond
+from ..tracing import GatewayTracing, TraceContext, traced_turn
 from .store import RedisBudget, RedisState
 
 LOCK_SLACK = 120.0
@@ -40,6 +41,7 @@ def create_cluster_client_app(
     token: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     outputs: OutputStore | None = None,
+    tracing: GatewayTracing | None = None,
 ) -> FastAPI:
     agents = httpx.AsyncClient(
         transport=transport,
@@ -55,6 +57,9 @@ def create_cluster_client_app(
 
     app = FastAPI(title="SAF", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
+    if tracing is not None:
+        app.add_middleware(TraceContext)
+
     @app.middleware("http")
     async def check_token(request: Request, call_next):
         if token is not None and request.url.path != "/health":
@@ -65,6 +70,12 @@ def create_cluster_client_app(
         return await call_next(request)
 
     async def turn(
+        sid: str, body: dict[str, Any], emit: Emit | None
+    ) -> JSONResponse | dict[str, Any]:
+        step = "message" if "prompt" in body else "approvals"
+        return await traced_turn(tracing, sid, step, lambda: run_turn(sid, body, emit))
+
+    async def run_turn(
         sid: str, body: dict[str, Any], emit: Emit | None
     ) -> JSONResponse | dict[str, Any]:
         """Run one step of a session's turn on some agent node, under the session lock."""

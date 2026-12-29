@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from saf.audit import AuditLog
-from saf.config import parse_config
+from saf.config import ConfigError, parse_config
 from saf.config.models import AuditConfig, BudgetConfig, EgressConfig
 from saf.deploy.compose import render
 from saf.dockerproxy.app import build_policy
@@ -895,3 +895,20 @@ def test_up_checks_for_gvisor_before_building(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "gVisor is required" in result.output and "allow_runc" in result.output
     assert not (tmp_path / ".saf").exists()
+
+
+def test_container_logs_can_be_left_to_docker(tmp_path):
+    raw = {"profile": "compose", "agent": {"model": "anthropic:x"}, "credentials": {}}
+    keyless = {"gateway": {"upstreams": {"anthropic": {"requires_key": False}}}}
+    for logs, limited in ((None, True), ({"logs": False}, False)):
+        data = {**raw, **keyless, **({"compose": logs} if logs else {})}
+        config = parse_config(data, base_dir=tmp_path, check_credentials=False).config
+        services = render(config, data).compose["services"]
+        assert all(("logging" in s) == limited for s in services.values())
+
+
+@pytest.mark.parametrize("size", [0, -1, "1k"])
+def test_a_log_size_docker_would_refuse_is_a_config_error(tmp_path, size):
+    data = {"profile": "compose", "agent": MODEL, "compose": {"logs": {"max_size": size}}}
+    with pytest.raises(ConfigError, match="max_size must be at least"):
+        parse_config(data, base_dir=tmp_path, check_credentials=False)

@@ -81,6 +81,20 @@ def test_keys_can_be_left_out(tmp_path, monkeypatch):
     assert any(line.startswith("key-anthropic=") for line in r.key_commands)
 
 
+def test_collector_headers_go_to_the_gateway_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("SAF_OTEL", "otel-secret-value")
+    tracing = "tracing: {endpoint: 'https://otel.example.com', headers: {x-key: {env: SAF_OTEL}}}\n"
+    _, r = _render(tmp_path, monkeypatch, CONFIG + tracing)
+    assert "otel-secret-value" not in r.manifests.read_text()
+    docs = r.secret_documents
+    holders = [d["metadata"]["name"] for d in docs if "trace-x-key" in d["stringData"]]
+    assert holders == ["saf-gateway"]
+    config = next(d for d in r.documents if d["kind"] == "ConfigMap")["data"]["config.yaml"]
+    assert yaml.safe_load(config)["tracing"]["headers"] == {
+        "x-key": {"file": "/run/saf/gateway/trace-x-key"}
+    }
+
+
 def test_generated_secrets_are_reused(tmp_path, monkeypatch):
     _, first = _render(tmp_path, monkeypatch)
     before = first.secrets.read_text()

@@ -32,7 +32,8 @@ mistral = ["pydantic-ai-slim[mistral]"]
 harness = ["pydantic-ai-harness"]
 registry = ["asyncpg>=0.29"]
 graph = ["neo4j>=5.20"]
-all = ["saf-agent[groq,mistral,harness,registry,graph]"]  # what the SAF image has
+tracing = ["opentelemetry-sdk>=1.30", "opentelemetry-exporter-otlp-proto-common>=1.30"]
+all = ["saf-agent[groq,mistral,harness,registry,graph,tracing]"]  # what the SAF image has
 
 [project.scripts]
 saf = "saf.cli:app"
@@ -51,6 +52,8 @@ dev = [
     "pydantic-ai-slim[groq,mistral]",
     "asyncpg>=0.29",
     "neo4j>=5.20",
+    "opentelemetry-sdk>=1.30",
+    "opentelemetry-exporter-otlp-proto-common>=1.30",
 ]
 
 [build-system]

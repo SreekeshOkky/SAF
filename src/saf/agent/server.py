@@ -25,6 +25,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from ..config.models import SAFConfig
 from ..gateway.egress import relay_tcp_to_unix
 from ..streaming import respond
+from ..tracing import TraceContext, close_agent
 from . import turns
 from .builder import CURRENT_SESSION, build_agent
 
@@ -80,8 +81,11 @@ def create_app(
         yield
         if relay is not None:
             relay.close()
+        close_agent()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    if config.tracing is not None:
+        app.add_middleware(TraceContext)
 
     @app.get("/health")
     async def health() -> dict[str, object]:

@@ -33,6 +33,7 @@ from .compose import (
     _add_build,
     _hardened,
     _label_inputs,
+    _limit_logs,
     _paths,
     _probe,
     _write_config,
@@ -351,6 +352,7 @@ def render_cluster(
     if volumes:
         compose["volumes"] = volumes
     _add_build(config, compose, out)
+    _limit_logs(config, compose)
     _label_inputs(compose, out)
     compose_file = out / "compose.yaml"
     compose_file.write_text(

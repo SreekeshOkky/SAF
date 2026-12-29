@@ -8,6 +8,7 @@ source:
 tests:
   - "[[conftest]]"
   - "[[fake_anthropic]]"
+  - "[[fake_collector]]"
   - "[[test_stack]]"
 ---
 

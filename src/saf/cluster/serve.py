@@ -64,7 +64,14 @@ async def serve_gateway_node(config: SAFConfig, agent_url: str, host: str = "0.0
     )
     audit = internal.state.audit
     public = create_cluster_client_app(
-        state, budget, audit, agent_url, node_token, token, outputs=OutputStore.of(config)
+        state,
+        budget,
+        audit,
+        agent_url,
+        node_token,
+        token,
+        outputs=OutputStore.of(config),
+        tracing=internal.state.tracing,
     )
     egress = None
     if config.gateway.egress.allow:

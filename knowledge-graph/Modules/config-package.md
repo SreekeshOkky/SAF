@@ -22,6 +22,7 @@ tested_by:
   - "[[test_packages]]"
   - "[[test_registry_graph]]"
   - "[[test_streaming]]"
+  - "[[test_tracing]]"
 ---
 
 Re-exports the loader, the main models and the secret types, so other code can import from `saf.config`. Importing it also loads [[config-loader]].

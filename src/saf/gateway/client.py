@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response
 from ..audit import AuditLog
 from ..outputs import OutputStore
 from ..streaming import TURN_TIMEOUT, Emit, ask_agent, no_reply, respond
+from ..tracing import GatewayTracing, TraceContext, traced_turn
 from .tools import SessionState
 from .usage import Budget
 
@@ -72,6 +73,7 @@ def create_client_app(
     transport: httpx.AsyncBaseTransport | None = None,
     state: SessionState | None = None,
     outputs: OutputStore | None = None,
+    tracing: GatewayTracing | None = None,
 ) -> FastAPI:
     state = state or SessionState()
     client = httpx.AsyncClient(
@@ -86,6 +88,9 @@ def create_client_app(
         await client.aclose()
 
     app = FastAPI(title="SAF", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    if tracing is not None:
+        app.add_middleware(TraceContext)
 
     @app.middleware("http")
     async def check_token(request: Request, call_next):
@@ -202,7 +207,9 @@ def create_client_app(
             response = await forward("POST", f"/sessions/{sid}/messages", body, emit)
             return _with_files(sid, _record(sid, response), before)
 
-        return await respond(request, step)
+        return await respond(
+            request, lambda emit: traced_turn(tracing, sid, "message", lambda: step(emit))
+        )
 
     @app.post("/v1/sessions/{sid}/approvals")
     async def approve(sid: str, request: Request):
@@ -239,7 +246,9 @@ def create_client_app(
                 state.drop(sid)
             return _with_files(sid, _record(sid, response), before)
 
-        return await respond(request, step)
+        return await respond(
+            request, lambda emit: traced_turn(tracing, sid, "approvals", lambda: step(emit))
+        )
 
     @app.get("/v1/sessions/{sid}/files")
     async def list_files(sid: str):

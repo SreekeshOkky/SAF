@@ -30,6 +30,8 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from .tracing import trace_headers
+
 log = logging.getLogger("saf.streaming")
 
 Emit = Callable[[str, dict[str, Any]], None]
@@ -170,7 +172,7 @@ async def ask_agent(
 async def _ask_agent(
     client: httpx.AsyncClient, path: str, body: bytes, emit: Emit | None
 ) -> tuple[int, Any]:
-    headers = {"content-type": "application/json"}
+    headers = {"content-type": "application/json", **trace_headers()}
     if emit is not None:
         headers["accept"] = EVENT_STREAM
     async with client.stream("POST", path, content=body, headers=headers) as r:
