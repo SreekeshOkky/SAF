@@ -19,12 +19,15 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.usage import RequestUsage
 
-from saf.agent import turns
+from saf.agent import session, turns
 from saf.agent.builder import build_agent, build_model
-from saf.agent.history import UNKNOWN_WINDOW_TOKENS, limit_for, shorten
+from saf.agent.history import UNKNOWN_WINDOW_TOKENS, limit_for, shorten, without_current
 from saf.config import ConfigError, parse_config
 from saf.config.models import HistoryConfig
+from saf.display import Printer
+from saf.remote import StackClient
 
 from .conftest import ServerThread
 from .fake_anthropic import _reply, _sse
@@ -123,6 +126,34 @@ def test_long_work_on_one_question_keeps_the_question():
         messages = kept
 
 
+def test_a_question_larger_than_the_rest_does_not_stop_it():
+    messages = [user("do this: " + "d" * 24_000)]
+    for i in range(4):
+        messages += [called(f"c{i}"), returned(f"c{i}", f"result {i} " + "r" * 4000)]
+    kept = shorten(messages).messages
+    assert kept[1].parts[0].content == messages[0].parts[0].content
+    results = [p.content[:8] for m in kept for p in m.parts if isinstance(p, ToolReturnPart)]
+    assert results == ["result 2", "result 3"] or results == ["result 3"]
+
+
+def test_what_was_done_for_a_question_goes_when_it_is_rolled_back():
+    messages = [*chat(3, 50), user("drop me")]
+    for i in range(3):  # the note is carried on, and work on the same question stays apart
+        for j in range(8):
+            cid = f"c{i}{j}"
+            messages += [said("secret plan"), called(cid), returned(cid, "r" * 1000)]
+        messages = shorten(messages).messages
+        note = note_in(messages)
+        before, _, current = note.partition("latest question")
+        assert "question 0" in before and "secret plan" not in before
+        assert "secret plan" in current and "used the tool" in current
+    left = note_in(without_current(messages[:1]))
+    assert "question 0" in left and "secret" not in left and "used the tool" not in left
+    # A later question makes it part of the past.
+    later = note_in(shorten([*messages, said("done"), *chat(3), user("next")]).messages)
+    assert "secret plan" in later and "latest question" not in later
+
+
 def test_nothing_to_shorten():
     assert shorten([user("x" * 9000)]) is None
     once = shorten([*chat(2), user("now")]).messages
@@ -146,11 +177,69 @@ def test_config():
     assert config(history=True).history == HistoryConfig()
     with pytest.raises(ConfigError, match="max_tokens"):
         config(history={"max_tokens": 10})
+    model = {"agent": {"model": "anthropic:claude-sonnet-4-5"}}
+    low = parse_config({**model, "history": {"max_tokens": 2000}}, check_credentials=False)
+    assert any("history.max_tokens" in w for w in low.warnings)
+    plain = parse_config(model, check_credentials=False)
+    assert not any("history" in w for w in plain.warnings)
 
 
 def agent_for(cfg, tmp_path, answer):
     sock = tmp_path / "none.sock"
     return build_agent(cfg, sock, sock, model=FunctionModel(answer))
+
+
+async def test_instructions_above_the_limit_do_not_make_the_agent_loop(tmp_path):
+    """Four lookups are needed. Were each step shortened, the first would always be gone."""
+
+    def model(messages, info):
+        found = {p.content[:6] for m in messages for p in m.parts if isinstance(p, ToolReturnPart)}
+        steps.append(1)
+        assert len(steps) < 30
+        missing = [n for n in range(4) if f"fact {n}" not in found]
+        if missing:
+            # A real provider's count includes the instructions.
+            used = RequestUsage(input_tokens=2500 + 300 * len(found))
+            return ModelResponse(parts=[ToolCallPart("look", {"n": missing[0]})], usage=used)
+        return said("done")
+
+    steps: list[int] = []
+    cfg = config(
+        agent={"model": "anthropic:claude-sonnet-4-5", "instructions": "Be kind. " * 1000},
+        history={"max_tokens": 2000},
+    )
+    agent = agent_for(cfg, tmp_path, model)
+
+    @agent.tool_plain
+    def look(n: int) -> str:
+        return f"fact {n} " + "x" * 800
+
+    reply = await turns.send(agent, turns.Turn(), "look up all four")
+    assert reply["output"] == "done" and len(steps) == 5
+
+
+@pytest.mark.parametrize("remote", [True, False])
+async def test_shortening_before_an_approval_is_still_mentioned(tmp_path, monkeypatch, remote):
+    replies = [
+        {"status": "needs_approval", "approvals": [], "shortened": True},
+        {"status": "done", "output": "ok"},
+    ]
+    if remote:
+        client = StackClient(config(profile="compose"))
+        monkeypatch.setattr(client, "_step", lambda *a: replies.pop(0))
+        reply = client.turn("s", "hi")
+        assert reply["shortened"]
+        return
+
+    async def step(*args, **kwargs):
+        return replies.pop(0)
+
+    monkeypatch.setattr(turns, "send", step)
+    monkeypatch.setattr(turns, "answer", step)
+    shown = []
+    monkeypatch.setattr(Printer, "finish", lambda self, reply: shown.append(reply))
+    await session._turn(None, turns.Turn(), "hi", None, Printer(), False)
+    assert shown[0]["shortened"]
 
 
 async def test_a_long_session_stays_under_the_limit(tmp_path):
@@ -208,6 +297,7 @@ async def test_a_paused_turn_rolls_back_after_shortening(tmp_path, work):
     assert reply["status"] == "needs_approval" and reply["shortened"]
 
     turn.roll_back()
+    assert "used the tool look" not in note_in(turn.history)
     assert turn.history and not turn.pending
     left = [p for m in turn.history for p in m.parts]
     assert not any(isinstance(p, UserPromptPart) and "pause" in p.content for p in left)

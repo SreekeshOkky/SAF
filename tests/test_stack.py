@@ -692,3 +692,29 @@ def test_agent_reaches_mcp_only_through_the_gateway(stack):
     assert "invented-session 403" in out
     assert "invented-llm 403" in out
     assert MCP_TOKEN not in (stack.root / ".saf" / "config.yaml").read_text()
+
+
+# ---- editing the config of a running stack; keep this last, it replaces the services -------
+
+
+def test_up_again_applies_a_config_change_and_nothing_else(stack):
+    names = ("gateway", "agent", "executor", "docker-proxy")
+
+    def ids():
+        argv = ["docker", "inspect", "--format", "{{.Id}}", *map(stack.container, names)]
+        return subprocess.run(argv, capture_output=True, text=True, check=True).stdout.split()
+
+    # The first time may replace them all: another suite's stack can have rebuilt the image.
+    for _ in range(2):
+        before = ids()
+        up = _saf("up", "config.yaml", cwd=stack.root)
+        assert up.returncode == 0, up.stderr[-2000:]
+    assert ids() == before
+
+    path = stack.root / "config.yaml"
+    path.write_text(path.read_text().replace("[six==1.17.0]", "[six==1.17.0, iniconfig==2.0.0]"))
+    up = _saf("up", "config.yaml", cwd=stack.root)
+    assert up.returncode == 0, up.stderr[-2000:]
+    assert not set(ids()) & set(before)
+    out = stack.sandbox("import iniconfig, six; print('both', six.__version__)")
+    assert "both 1.17.0" in out

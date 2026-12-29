@@ -24,6 +24,7 @@ from saf.config import parse_config
 from saf.config.models import AuditConfig, BudgetConfig
 from saf.gateway import create_app
 from saf.gateway.app import JobTimeout
+from saf.outputs import OutputStore
 
 from .conftest import ServerThread, free_port
 
@@ -311,7 +312,7 @@ async def test_agent_node_needs_node_token(tmp_path):
 # ---- review fixes ----------------------------------------------------------------
 
 
-def _client_app(redis, handler):
+def _client_app(redis, handler, outputs=None):
     return create_cluster_client_app(
         RedisState(redis),
         RedisBudget(redis, BudgetConfig()),
@@ -319,7 +320,22 @@ def _client_app(redis, handler):
         "http://agent",
         NODE,
         transport=httpx.MockTransport(handler),
+        outputs=outputs,
     )
+
+
+async def test_a_failed_turn_still_names_its_files(tmp_path, redis):
+    store = OutputStore(tmp_path, 1 << 20)
+
+    def agent(request):
+        store.save(json.loads(request.content)["session_id"], [("chart.png", b"png")])
+        return httpx.Response(502, json={"error": "model down"})
+
+    app = _client_app(redis, agent, store)
+    sid = (await gw(app, "POST", "/v1/sessions")).json()["session_id"]
+    r = await gw(app, "POST", f"/v1/sessions/{sid}/messages", json={"prompt": "x"})
+    assert r.status_code == 502 and r.json()["error"] == "model down"
+    assert [f["path"].partition("/")[2] for f in r.json()["files"]] == ["chart.png"]
 
 
 PENDING = [{"id": "c1", "tool": "github_comment", "args": {"body": "hi"}}]

@@ -620,6 +620,23 @@ def test_render_twice_after_init_took_the_folders(tmp_path, monkeypatch):
     render(config, raw, tmp_path / ".saf")
 
 
+def test_a_changed_config_or_key_replaces_the_services_that_read_it(tmp_path, monkeypatch):
+    def labels(key="sk-x", **sandbox):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+        raw = {"profile": "compose", "agent": MODEL, "sandbox": sandbox or True}
+        config = parse_config(raw, base_dir=tmp_path).config
+        services = render(config, raw, tmp_path / ".saf").compose["services"]
+        return {n: s["labels"]["saf.inputs"] for n, s in services.items() if "labels" in s}
+
+    first = labels()
+    assert set(first) == {"gateway", "agent", "executor", "docker-proxy"}
+    assert labels() == first  # nothing changed, so nothing restarts
+    rotated = labels(key="sk-y")
+    assert [n for n in first if rotated[n] != first[n]] == ["gateway"]
+    edited = labels(packages=["six"])
+    assert all(edited[n] != first[n] for n in first)
+
+
 def _fail_on_root_owned(chmod):
     def wrapped(path, mode, *a, **k):
         if Path(path).name in ("stage", "docker-proxy"):

@@ -10,7 +10,8 @@ A request with ``Accept: text/event-stream`` gets the turn as it happens:
 - ``done``: the last event, with the same body as a reply without streaming
 - ``error``: the last event instead of ``done`` (``{"error": "...", "status": 502}``)
 
-An error before the first event is a plain JSON reply with its own status code.
+An error in the first second is a plain JSON reply with its own status code. After that the
+stream has begun, so that nothing in between gives up on a model that thinks for long.
 
 A turn does not stop when its reader leaves. It would otherwise end between two steps, for
 example after the agent asked for an approval and before the gateway noted it.
@@ -22,6 +23,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 from typing import Any
 
 import httpx
@@ -35,6 +37,8 @@ log = logging.getLogger("saf.streaming")
 Emit = Callable[[str, dict[str, Any]], None]
 EVENT_STREAM = "text/event-stream"
 PING_EVERY = 15.0  # seconds of silence, so proxies in between keep the connection
+FIRST_WAIT = 1.0  # seconds before the stream begins without an event
+TURN_TIMEOUT = 900.0  # seconds for one step of a turn, however much of it is streamed
 
 # What each event may carry. The gateway passes on nothing else from the agent.
 _FIELDS: dict[str, tuple[str, ...]] = {
@@ -89,13 +93,15 @@ async def respond(
     _turns.add(task)
     task.add_done_callback(_turns.discard)
 
-    first = await queue.get()
-    if first[0] == "" and body_of(first[1])[0] != 200:
+    first: tuple[str, Any] | None = None
+    with suppress(TimeoutError):
+        first = await asyncio.wait_for(queue.get(), FIRST_WAIT)
+    if first is not None and first[0] == "" and body_of(first[1])[0] != 200:
         return first[1]
 
     async def events() -> AsyncIterator[bytes]:
         nonlocal left
-        item: tuple[str, Any] | None = first
+        item = first
         try:
             while True:
                 if item is None:
@@ -107,8 +113,11 @@ async def respond(
                     if status == 200:
                         yield _event("done", body)
                     else:
-                        error = body.get("error", body) if isinstance(body, dict) else body
-                        yield _event("error", {"error": error, "status": status})
+                        fields = body if isinstance(body, dict) else {"error": body}
+                        data = {"error": fields.get("error", fields), "status": status}
+                        if fields.get("files"):
+                            data["files"] = fields["files"]
+                        yield _event("error", data)
                     return
                 try:
                     item = await asyncio.wait_for(queue.get(), PING_EVERY)
@@ -138,11 +147,31 @@ class EventParser:
         return None
 
 
+def no_reply(e: httpx.HTTPError, unreachable: str) -> str:
+    """Why ``ask_agent`` has no reply, for the client."""
+    if isinstance(e, httpx.ReadTimeout):
+        return f"the turn took longer than {TURN_TIMEOUT / 60:g} minutes"
+    return unreachable
+
+
 async def ask_agent(
     client: httpx.AsyncClient, path: str, body: bytes, emit: Emit | None
 ) -> tuple[int, Any]:
     """Send a turn to the agent; return its status and JSON body. With ``emit``, pass its
-    events on as they come. Raises ``httpx.HTTPError`` like any other request."""
+    events on as they come. Raises ``httpx.HTTPError`` like any other request, and
+    ``httpx.ReadTimeout`` after ``TURN_TIMEOUT``. The client's own read timeout is not
+    enough: every event and keep-alive line starts it again, and in a cluster the turn would
+    outlive the session's lock."""
+    try:
+        async with asyncio.timeout(TURN_TIMEOUT):
+            return await _ask_agent(client, path, body, emit)
+    except TimeoutError as e:
+        raise httpx.ReadTimeout("the turn took too long") from e
+
+
+async def _ask_agent(
+    client: httpx.AsyncClient, path: str, body: bytes, emit: Emit | None
+) -> tuple[int, Any]:
     headers = {"content-type": "application/json", **trace_headers()}
     if emit is not None:
         headers["accept"] = EVENT_STREAM

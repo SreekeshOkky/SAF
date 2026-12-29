@@ -8,6 +8,7 @@ source:
 tests:
   - "[[agent-builder]]"
   - "[[agent-server]]"
+  - "[[agent-turns]]"
   - "[[audit]]"
   - "[[config-models]]"
   - "[[config-package]]"

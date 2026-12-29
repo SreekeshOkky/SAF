@@ -96,7 +96,7 @@ class RunResult:
     timed_out: bool = False
     duration_ms: int = 0
 
-    extra: bytes = b""
+    extra: bytes | bytearray = b""
     """What followed the marker on stdout, when the run had a ``FileChannel``."""
 
     def to_dict(self) -> dict[str, object]:
@@ -221,7 +221,7 @@ async def run_process(
         stderr_truncated=err.cut,
         timed_out=timed_out,
         duration_ms=round((loop.time() - started) * 1000),
-        extra=bytes(out.extra),
+        extra=out.extra,
     )
 
 

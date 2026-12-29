@@ -19,6 +19,7 @@ from pydantic_ai.messages import (
     FunctionToolCallEvent,
     ModelMessage,
     ModelResponseRejectedEvent,
+    NativeToolCallPart,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -27,7 +28,7 @@ from pydantic_ai.messages import (
 from pydantic_core import to_jsonable_python
 
 from ..streaming import Emit
-from .history import moved
+from .history import moved, without_current
 
 
 class TurnStateError(ValueError):
@@ -43,7 +44,7 @@ class Turn:
 
     def roll_back(self) -> None:
         """Forget the current turn, so the session can take a new prompt."""
-        self.history = self.history[: self.start]
+        self.history = without_current(self.history[: self.start])
         self.pending = []
 
 
@@ -100,9 +101,16 @@ def _stream_to(emit: Emit | None) -> EventStreamHandler[Any] | None:
         return None
 
     async def handler(_: RunContext[Any], events: AsyncIterable[AgentStreamEvent]) -> None:
+        # One model response. Its text parts are one answer, unless the provider ran a tool
+        # of its own between them, so they are one block here as well.
+        started = False
         async for e in events:
-            if isinstance(e, PartStartEvent) and isinstance(e.part, TextPart):
-                emit("start", {})
+            if isinstance(e, PartStartEvent) and isinstance(e.part, NativeToolCallPart):
+                started = False
+            elif isinstance(e, PartStartEvent) and isinstance(e.part, TextPart):
+                if not started:
+                    emit("start", {})
+                started = True
                 if e.part.content:
                     emit("text", {"text": e.part.content})
             elif isinstance(e, PartDeltaEvent) and isinstance(e.delta, TextPartDelta):

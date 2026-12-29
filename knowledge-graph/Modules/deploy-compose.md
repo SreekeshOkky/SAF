@@ -24,4 +24,6 @@ Turns the config into `.saf/compose.yaml`, a resolved config holding only file p
 
 The Docker proxy runs as root without capabilities and shares folders through group 0. A one-shot `init` service sets the ownership. Each service sees only its own audit folder, so a compromised one cannot rewrite another's record.
 
+Compose does not notice a changed file behind a mount, so `_label_inputs` labels each service with a keyed digest of the config and secrets it reads. `saf up` then replaces exactly those services.
+
 `render` hands over to [[deploy-cluster]] for the cluster profile, and that module reuses the private helpers here. The Dockerfile text must match the root `Dockerfile`, which [[test_kubernetes]] checks.

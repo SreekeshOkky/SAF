@@ -103,6 +103,8 @@ class DockerBackend:
             self.docker,
             "run",
             "--rm",
+            "--pull",
+            "never",  # prepare() did; a registry could hold another image by this name
             "--name",
             name,
             "--network",
@@ -148,6 +150,11 @@ class DockerBackend:
         # timeout in run() also covers container start-up.
         return [*argv, c.run_image, *sandbox_command(c)]
 
+    def _image_deleted(self) -> str:
+        if self.config.packages:
+            return MISSING_PACKAGES_IMAGE
+        return f"the sandbox image {self.config.image} was deleted; restart SAF to pull it again"
+
     async def run(
         self, script_dir: Path, mounts: list[StagedMount], files: FileChannel | None = None
     ) -> RunResult:
@@ -165,6 +172,8 @@ class DockerBackend:
             )
             # 125 with this prefix is the docker CLI's own failure, not the code's.
             if result.exit_code == 125 and result.stderr.startswith("docker: "):
+                if "No such image" in result.stderr:
+                    raise SandboxUnavailable(self._image_deleted())
                 raise SandboxUnavailable(result.stderr.strip()[:500])
             if result.exit_code == 124:
                 result.timed_out = True
