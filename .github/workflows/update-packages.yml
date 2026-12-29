@@ -1,0 +1,54 @@
+name: Update packages
+
+# The SAF image has exactly the packages in uv.lock, so security fixes arrive only when the
+# lock changes. This opens a pull request with the newest versions once a week. Dependabot
+# can't: it would change uv.lock without the image's lists (see scripts/image_lock.py).
+#
+# It needs "Allow GitHub Actions to create and approve pull requests", under Settings >
+# Actions > General.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write # push the branch
+  pull-requests: write # open the pull request
+  actions: write # start CI on it
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false # the token is only for the last step
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      # --no-build: reading the metadata of a new version must not run its code.
+      - run: uv lock --upgrade --no-build
+      - run: uv run --no-project scripts/image_lock.py
+      - name: Open or refresh the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: update-packages # only this workflow pushes to it
+        run: |
+          if git diff --quiet; then
+            echo "Nothing to update"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "Update the packages in uv.lock and the image"
+          gh auth setup-git
+          git push --force origin "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[]')" ]; then
+            gh pr create --head "$BRANCH" --base "$GITHUB_REF_NAME" \
+              --title "Update packages" \
+              --body "The newest versions that pyproject.toml allows, in \`uv.lock\` and in the lists the SAF image is built from. Read the release notes of the packages that matter to you before merging."
+          fi
+          # A push with this token starts no workflow, so start CI on the branch.
+          gh workflow run ci.yml --ref "$BRANCH"

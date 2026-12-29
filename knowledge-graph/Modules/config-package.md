@@ -19,6 +19,7 @@ tested_by:
   - "[[test_gateway]]"
   - "[[test_harness]]"
   - "[[test_history]]"
+  - "[[test_image_lock]]"
   - "[[test_packages]]"
   - "[[test_registry_graph]]"
   - "[[test_streaming]]"

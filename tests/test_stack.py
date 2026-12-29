@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -20,6 +21,8 @@ import time
 
 import httpx
 import pytest
+
+from saf.deploy.compose import IMAGE_LISTS
 
 from .conftest import ServerThread, docker_available, free_port
 from .fake_anthropic import create_fake_anthropic
@@ -190,6 +193,21 @@ def stack(tmp_path_factory):
             yield s
         finally:
             _saf("down", "config.yaml", cwd=root, timeout=300)
+
+
+def test_the_image_has_the_locked_versions(stack):
+    out = stack.exec(
+        "gateway",
+        """
+        import importlib.metadata as m, json
+        print(json.dumps({d.name.lower().replace("_", "-"): d.version for d in m.distributions()}))
+        """,
+    )
+    installed = json.loads(out.stdout)
+    text = (IMAGE_LISTS / "requirements.txt").read_text()
+    locked = dict(re.findall(r"(?m)^([a-z0-9-]+)==(\S+)", text))
+    ours = {n: v for n, v in installed.items() if n not in ("pip", "saf-agent")}
+    assert len(ours) > 50 and ours == {n: locked.get(n) for n in ours}
 
 
 def test_traces_and_log_limits(stack):

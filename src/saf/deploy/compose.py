@@ -22,6 +22,7 @@ import os
 import re
 import secrets as pysecrets
 import shlex
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,23 +51,38 @@ VOLUMES = {
     "docker": ("docker-proxy", "executor"),  # docker.sock, made by the Docker proxy
 }
 
-DOCKERFILE_FROM_SOURCE = """\
-FROM python:3.12-slim
+# `saf up` fetches it again before each build, for its security fixes.
+BASE_IMAGE = "python:3.12-slim"
+# Both take every package at the version and hash in uv.lock, through the lists that
+# scripts/image_lock.py writes to deploy/image.
+_PIP = """\
+RUN --mount=type=secret,id=build_ca,required=false \\
+    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
+    pip install --no-cache-dir --disable-pip-version-check """
+DOCKERFILE_FROM_SOURCE = f"""\
+FROM {BASE_IMAGE} AS build
+COPY src/saf/deploy/image/build-requirements.txt /lock/
+{_PIP}--require-hashes -r /lock/build-requirements.txt
 # Only what the package needs: never a developer's .env or other local files.
 COPY pyproject.toml README.md LICENSE NOTICE /src/
 COPY src /src/src
-RUN --mount=type=secret,id=build_ca,required=false \\
-    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
-    pip install --no-cache-dir --disable-pip-version-check "/src[all]"
+RUN pip wheel --no-index --no-deps --no-build-isolation -w /wheel /src
+
+FROM {BASE_IMAGE}
+COPY src/saf/deploy/image/requirements.txt /lock/
+{_PIP}--require-hashes -r /lock/requirements.txt
+COPY --from=build /wheel /wheel
+RUN pip install --no-cache-dir --no-index --no-deps /wheel/*.whl
 ENTRYPOINT ["saf"]
 """
-DOCKERFILE_FROM_PYPI = """\
-FROM python:3.12-slim
-RUN --mount=type=secret,id=build_ca,required=false \\
-    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \\
-    pip install --no-cache-dir --disable-pip-version-check "saf-agent[all]=={version}"
+DOCKERFILE_FROM_PYPI = f"""\
+FROM {BASE_IMAGE}
+COPY requirements.txt /lock/
+{_PIP}--require-hashes -r /lock/requirements.txt
+{_PIP}--no-deps "saf-agent=={__version__}"
 ENTRYPOINT ["saf"]
 """
+IMAGE_LISTS = Path(__file__).with_name("image")
 
 
 @dataclass
@@ -260,10 +276,11 @@ def _add_build(config: SAFConfig, compose: dict[str, Any], out: Path) -> None:
     if root is not None:
         build = {"context": str(root), "dockerfile_inline": DOCKERFILE_FROM_SOURCE}
     else:
-        build = {
-            "context": str(out),
-            "dockerfile_inline": DOCKERFILE_FROM_PYPI.format(version=__version__),
-        }
+        # A folder of its own: ``out`` holds secrets.
+        context = out / "image"
+        context.mkdir(exist_ok=True)
+        shutil.copyfile(IMAGE_LISTS / "requirements.txt", context / "requirements.txt")
+        build = {"context": str(context), "dockerfile_inline": DOCKERFILE_FROM_PYPI}
     ca = build_ca(config)
     if ca is not None:
         build["secrets"] = ["build_ca"]

@@ -344,7 +344,7 @@ curl -X DELETE $API/sessions/ID -H "$AUTH"</pre></div>
 ["gateway.upstreams.<name>.allowed_paths","inference paths only","Path patterns that may carry your key. Everything else gets a 403."],
 ["compose.project","saf-<name>","Docker Compose project name."],
 ["compose.image","saf-agent:local","Image for the SAF services."],
-["compose.build","true","Build the image from this checkout. Set false to use a published one."],
+["compose.build","true","Build the image from this checkout, with the exact package versions in uv.lock. Set false to use a published one."],
 ["compose.build_ca","none","CA certificate to trust during the build, behind a TLS-inspecting proxy."],
 ["compose.memory","512m","Memory limit per SAF service."],
 ["compose.pids","256","Process limit per SAF service."],
@@ -664,7 +664,7 @@ function build(s){
   env.forEach(e=>c.push(e==='SAF_CLIENT_TOKEN'?'export SAF_CLIENT_TOKEN=$(openssl rand -hex 16)':`export ${e}=...`));
   if(c.length)c.push('');
   c.push('uv run saf validate config.yaml');
-  if(k8s)c.push('docker build -t ghcr.io/YOU/saf-agent:0.1.0 .','docker push ghcr.io/YOU/saf-agent:0.1.0','uv run saf k8s config.yaml','kubectl apply -f .saf/k8s/saf.yaml','kubectl apply -f .saf/k8s/secrets.yaml','kubectl -n saf port-forward svc/saf-gateway 8080');
+  if(k8s)c.push('docker build --pull -t ghcr.io/YOU/saf-agent:0.1.0 .','docker push ghcr.io/YOU/saf-agent:0.1.0','uv run saf k8s config.yaml','kubectl apply -f .saf/k8s/saf.yaml','kubectl apply -f .saf/k8s/secrets.yaml','kubectl -n saf port-forward svc/saf-gateway 8080');
   else{if(code&&code!=='bwrap')c.push('uv run saf doctor config.yaml');if(stack)c.push('uv run saf up config.yaml')}
   if(s.graph&&!k8s)c.push('uv run saf graph load inventory.yaml config.yaml');
   if(!k8s)c.push('uv run saf chat config.yaml');

@@ -7,6 +7,7 @@ source:
   - "tests/test_stack.py"
 tests:
   - "[[conftest]]"
+  - "[[deploy-compose]]"
   - "[[fake_anthropic]]"
   - "[[fake_collector]]"
 ---
