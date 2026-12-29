@@ -8,6 +8,7 @@ source:
 depends_on:
   - "[[approve]]"
 tested_by:
+  - "[[test_history]]"
   - "[[test_streaming]]"
 ---
 

@@ -87,9 +87,12 @@ class StackClient:
         """Send a prompt; ask the person about any tool calls that wait for approval."""
         reply = self.send(session, prompt, printer)
         self.show_files(session, reply)
+        shortened = reply.get("shortened", False)
         while reply.get("status") == "needs_approval":
             reply = self.approve(session, ask(reply["approvals"]), printer)
             self.show_files(session, reply)
+            shortened = shortened or reply.get("shortened", False)
+        reply["shortened"] = shortened  # in any step of the turn
         return reply
 
     def show_files(self, session: str, reply: Any) -> None:

@@ -73,9 +73,12 @@ async def _turn(
     before = store.list(session) if store else []
     try:
         reply = await turns.send(agent, turn, prompt, emit=emit)
+        shortened = reply.get("shortened", False)
         while reply["status"] == "needs_approval":
             printer.end_line()
             reply = await turns.answer(agent, turn, ask(reply["approvals"]), emit)
+            shortened = shortened or reply.get("shortened", False)
+        reply["shortened"] = shortened  # in any step of the turn
         printer.finish(reply)
     finally:
         printer.end_line()  # an error can stop it in the middle of a line

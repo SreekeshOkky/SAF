@@ -28,7 +28,7 @@ from pydantic_ai.messages import (
 from pydantic_core import to_jsonable_python
 
 from ..streaming import Emit
-from .history import moved
+from .history import moved, without_current
 
 
 class TurnStateError(ValueError):
@@ -44,7 +44,7 @@ class Turn:
 
     def roll_back(self) -> None:
         """Forget the current turn, so the session can take a new prompt."""
-        self.history = self.history[: self.start]
+        self.history = without_current(self.history[: self.start])
         self.pending = []
 
 

@@ -15,4 +15,8 @@ Uses Pydantic AI's compaction hook. Its `CompactionThreshold` asks when a reques
 
 Tool results are left out of the lines on purpose: they may be a stranger's text, and a line in the summary would outlive the result. The cut never separates a tool call from its result, because providers refuse such a chat.
 
+Instructions, tool definitions and the question can't be shortened. `worth_it` declines a threshold request while the rest takes less than half of the limit; otherwise each step would drop the results of the one before and the agent would loop.
+
+What was done for the latest question stands under its own heading in the note, so that `without_current` can remove it when [[agent-turns]] rolls the turn back.
+
 The stored history is the shortened one, in the agent's memory for compose and in Redis for the cluster, so the older text is gone.

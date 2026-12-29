@@ -207,11 +207,12 @@ Every model call carries the whole chat, so a long session would end with the mo
 
 - The recent messages, and the question the agent is working on, stay whole.
 - Older messages become one line each: the first 300 characters of what you or the agent wrote, or the name of the tool it used. What tools returned is left out. When there are too many lines, the agent's go before yours.
+- Where instructions, tool definitions and the question fill most of `max_tokens`, the other messages may still take up half of it, so the agent does not lose each result as soon as it has it. A request can then be larger than `max_tokens`.
 - The agent can no longer see the rest, so tell it again about details from early in a long chat. The reply carries `"shortened": true` in the API, and `saf chat` prints a note.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `max_tokens` | 80% of the model's context window, or 100,000 when it is not known | Shorten when a request would be larger than this. At least 1,000. |
+| `max_tokens` | 80% of the model's context window, or 100,000 when it is not known | Shorten when a request would be larger than this. The instructions and tool definitions count too, so set it well above them: `saf validate` warns below 10,000. |
 
 `history: false` always sends every message in full.
 
