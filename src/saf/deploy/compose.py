@@ -16,8 +16,11 @@ ends of each link mount.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import re
+import secrets as pysecrets
 import shlex
 import shutil
 from dataclasses import dataclass
@@ -299,6 +302,34 @@ def _limit_logs(config: SAFConfig, compose: dict[str, Any]) -> None:
         }
 
 
+def _label_inputs(compose: dict[str, Any], out: Path) -> None:
+    """Label each service with a digest of the config and secrets it mounts.
+
+    Compose compares services by their definition, not by what is in the files they
+    mount, and SAF's services read those files once. The label makes ``saf up`` replace
+    exactly the services whose files changed. It is keyed, so that it tells nothing about
+    a guessable secret to someone you show ``compose.yaml`` to."""
+    key_file = out / "label.key"
+    if not key_file.exists():
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(pysecrets.token_bytes(32))
+    key = key_file.read_bytes()
+    for service in compose["services"].values():
+        files = [v.split(":")[0] for v in service.get("volumes", []) if f":{CONFIG_PATH}:" in v]
+        files += [compose["secrets"][name]["file"] for name in service.get("secrets", [])]
+        if not files:
+            continue
+        digest = hmac.new(key, digestmod=hashlib.sha256)
+        for file in files:
+            try:
+                content = Path(file).read_bytes()
+            except OSError:  # your own secret file, readable only by the service user
+                content = b"?"
+            digest.update(hashlib.sha256(content).digest())
+        service["labels"] = {"saf.inputs": digest.hexdigest()}
+
+
 def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) -> Rendered:
     """Write ``compose.yaml``, the resolved config and the seccomp profile. Returns the plan."""
     out = (out_dir or config.base_dir / ".saf").resolve()
@@ -490,6 +521,7 @@ def render(config: SAFConfig, raw: dict[str, Any], out_dir: Path | None = None) 
 
     _add_build(config, compose, out)
     _limit_logs(config, compose)
+    _label_inputs(compose, out)
 
     compose_file = out / "compose.yaml"
     compose_file.write_text(

@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from saf.audit import AuditLog
-from saf.config import parse_config
+from saf.config import ConfigError, parse_config
 from saf.config.models import AuditConfig, BudgetConfig, EgressConfig
 from saf.deploy.compose import render
 from saf.dockerproxy.app import build_policy
@@ -620,6 +620,23 @@ def test_render_twice_after_init_took_the_folders(tmp_path, monkeypatch):
     render(config, raw, tmp_path / ".saf")
 
 
+def test_a_changed_config_or_key_replaces_the_services_that_read_it(tmp_path, monkeypatch):
+    def labels(key="sk-x", **sandbox):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+        raw = {"profile": "compose", "agent": MODEL, "sandbox": sandbox or True}
+        config = parse_config(raw, base_dir=tmp_path).config
+        services = render(config, raw, tmp_path / ".saf").compose["services"]
+        return {n: s["labels"]["saf.inputs"] for n, s in services.items() if "labels" in s}
+
+    first = labels()
+    assert set(first) == {"gateway", "agent", "executor", "docker-proxy"}
+    assert labels() == first  # nothing changed, so nothing restarts
+    rotated = labels(key="sk-y")
+    assert [n for n in first if rotated[n] != first[n]] == ["gateway"]
+    edited = labels(packages=["six"])
+    assert all(edited[n] != first[n] for n in first)
+
+
 def _fail_on_root_owned(chmod):
     def wrapped(path, mode, *a, **k):
         if Path(path).name in ("stage", "docker-proxy"):
@@ -888,3 +905,10 @@ def test_container_logs_can_be_left_to_docker(tmp_path):
         config = parse_config(data, base_dir=tmp_path, check_credentials=False).config
         services = render(config, data).compose["services"]
         assert all(("logging" in s) == limited for s in services.values())
+
+
+@pytest.mark.parametrize("size", [0, -1, "1k"])
+def test_a_log_size_docker_would_refuse_is_a_config_error(tmp_path, size):
+    data = {"profile": "compose", "agent": MODEL, "compose": {"logs": {"max_size": size}}}
+    with pytest.raises(ConfigError, match="max_size must be at least"):
+        parse_config(data, base_dir=tmp_path, check_credentials=False)

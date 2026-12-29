@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .approve import ask
+from .approve import ask, visible
 from .config.models import SAFConfig
 from .display import Printer, live
 from .outputs import OutputStore
@@ -31,27 +31,32 @@ class StackClient:
         self.url = f"http://{host}:{config.gateway.port}"
         self.http = httpx.Client(base_url=self.url, headers=headers, timeout=timeout)
 
-    def _json(self, response: httpx.Response) -> Any:
+    def _json(self, response: httpx.Response, session: str = "") -> Any:
         try:
             data = response.json()
         except ValueError:
             data = {"error": response.text}
         if response.status_code >= 400:
+            if session and isinstance(data, dict):
+                self.show_files(session, data)
             raise RuntimeError(data.get("error", data) if isinstance(data, dict) else data)
         return data
 
     def new_session(self) -> str:
         return self._json(self.http.post("/v1/sessions"))["session_id"]
 
-    def _step(self, path: str, body: dict[str, Any], printer: Printer | None) -> Any:
+    def _step(
+        self, session: str, action: str, body: dict[str, Any], printer: Printer | None
+    ) -> Any:
+        path = f"/v1/sessions/{session}/{action}"
         if printer is None:
-            return self._json(self.http.post(path, json=body))
+            return self._json(self.http.post(path, json=body), session)
         with self.http.stream(
             "POST", path, json=body, headers={"accept": EVENT_STREAM}
         ) as response:
             if not response.headers.get("content-type", "").startswith(EVENT_STREAM):
                 response.read()
-                return self._json(response)
+                return self._json(response, session)
             parser = EventParser()
             try:
                 for line in response.iter_lines():
@@ -62,6 +67,8 @@ class StackClient:
                     if kind == "done":
                         return data
                     if kind == "error":
+                        printer.end_line()
+                        self.show_files(session, data)
                         raise RuntimeError(data.get("error"))
                     printer.event(kind, data)
             finally:
@@ -69,20 +76,23 @@ class StackClient:
         raise RuntimeError("the connection closed in the middle of the reply")
 
     def send(self, session: str, prompt: str, printer: Printer | None = None) -> Any:
-        return self._step(f"/v1/sessions/{session}/messages", {"prompt": prompt}, printer)
+        return self._step(session, "messages", {"prompt": prompt}, printer)
 
     def approve(
         self, session: str, decisions: dict[str, bool], printer: Printer | None = None
     ) -> Any:
-        return self._step(f"/v1/sessions/{session}/approvals", {"decisions": decisions}, printer)
+        return self._step(session, "approvals", {"decisions": decisions}, printer)
 
     def turn(self, session: str, prompt: str, printer: Printer | None = None) -> Any:
         """Send a prompt; ask the person about any tool calls that wait for approval."""
         reply = self.send(session, prompt, printer)
         self.show_files(session, reply)
+        shortened = reply.get("shortened", False)
         while reply.get("status") == "needs_approval":
             reply = self.approve(session, ask(reply["approvals"]), printer)
             self.show_files(session, reply)
+            shortened = shortened or reply.get("shortened", False)
+        reply["shortened"] = shortened  # in any step of the turn
         return reply
 
     def show_files(self, session: str, reply: Any) -> None:
@@ -111,7 +121,7 @@ def run_once(config: SAFConfig, prompt: str, stream: bool = True) -> int:
         reply = client.turn(session, prompt, printer if live(stream) else None)
         printer.finish(reply)
     except (httpx.HTTPError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {visible(str(e))}", file=sys.stderr)
         return 1
     finally:
         client.end(session)
@@ -147,6 +157,6 @@ def chat(config: SAFConfig, stream: bool = True) -> int:
                 reply = client.turn(session, prompt, printer if live(stream) else None)
                 printer.finish(reply)
             except (httpx.HTTPError, RuntimeError) as e:
-                print(f"error: {e}", file=sys.stderr)
+                print(f"error: {visible(str(e))}", file=sys.stderr)
     finally:
         client.end(session)

@@ -17,3 +17,5 @@ Two sources, one trace. `GatewayTracing.event` turns each audit record into a sp
 What keeps a hostile agent from faking the picture: `relay` sets the service name on whatever the agent sends, the gateway samples every span whatever the `traceparent` says, and model, tool and job records are traced even without a parent.
 
 The SDK is an optional extra, imported only when `tracing` is set. Everything else in the module needs only the OpenTelemetry API, which Pydantic AI already depends on.
+
+The text of an error can quote what a tool returned, so without `content` only its type is sent (`_error_type`); the audit log keeps it. `_shorten` keeps long values valid JSON and drops the oldest messages first. `egress.*` spans have no session, because the CONNECT proxy in [[gateway-egress]] can't tell whose connection it is.

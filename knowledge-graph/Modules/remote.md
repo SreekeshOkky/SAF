@@ -12,6 +12,7 @@ depends_on:
   - "[[outputs]]"
   - "[[streaming]]"
 tested_by:
+  - "[[test_history]]"
   - "[[test_streaming]]"
 ---
 

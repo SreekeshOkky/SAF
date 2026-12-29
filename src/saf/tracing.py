@@ -15,6 +15,8 @@ OpenTelemetry SDK is not imported.
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -32,10 +34,10 @@ TRACES_PATH = "/otel/v1/traces"
 PROTOBUF = "application/x-protobuf"
 MAX_BYTES = 8 * 1024 * 1024  # one request from the agent
 MAX_BYTES_A_MINUTE = 64 * 1024 * 1024
-_ATTRIBUTE = 32_000  # characters kept of one value
+_ATTRIBUTE = 32_000  # characters kept of one value; see ``_shorten``
 
 # Outside a turn these are still worth a span: the agent may have left out the header.
-_ALWAYS = ("llm.", "tool.", "job.")
+_ALWAYS = ("llm.", "tool.", "job.", "egress.")
 # The turn's own span says the same.
 _SKIP = ("client.request", "trace.")
 _FAILED = ("denied", "error", "timeout")
@@ -67,23 +69,80 @@ class TraceContext:
             context.detach(token)
 
 
+def _error_type(text: str) -> str:
+    """The exception's name from ``ValueError: ...``, without the rest. A tool's error can
+    quote what it was given or found, which is content like its result."""
+    name = re.match(r"[A-Za-z_][\w.]*(?=:|$)", text)
+    return name[0] if name else "error"
+
+
+def _shorten(value: str, limit: int = _ATTRIBUTE) -> str:
+    """``value`` in at most ``limit`` characters. JSON stays JSON: long texts in it are cut,
+    and a list of messages loses its oldest ones, because the newest say what the turn did."""
+    if len(value) <= limit:
+        return value
+    try:
+        data = json.loads(value)
+    except (ValueError, RecursionError):
+        return value[: limit - 3] + "..."
+    if isinstance(data, str):  # JSON escapes can make it longer than its text
+        return json.dumps(data[: limit // 6] + "...")
+
+    def cut(x: Any, longest: int) -> Any:
+        if isinstance(x, str):
+            return x if len(x) <= longest else x[:longest] + "..."
+        if isinstance(x, list):
+            return [cut(i, longest) for i in x]
+        if isinstance(x, dict):
+            return {k: cut(v, longest) for k, v in x.items()}
+        return x
+
+    for longest in (8000, 1000, 100):
+        short = cut(data, longest)
+        if isinstance(short, list):
+            texts = [json.dumps(i) for i in short]
+            room = limit - 200  # for the note
+            kept = 0
+            for text in reversed(texts):
+                room -= len(text) + 2
+                if room < 0:
+                    break
+                kept += 1
+            if kept == len(texts):
+                return "[" + ", ".join(texts) + "]"
+            if kept:
+                said = f"({len(texts) - kept} older ones left out)"
+                note = {"role": "system", "parts": [{"type": "text", "content": said}]}
+                return "[" + ", ".join([json.dumps(note), *texts[-kept:]]) + "]"
+        elif len(text := json.dumps(short)) <= limit:
+            return text
+    return json.dumps(f"({len(value)} characters left out)")
+
+
 def _provider(config: SAFConfig, service: str, send: Callable[[bytes], bool], batch: int) -> Any:
     from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
     from opentelemetry.sdk.resources import Resource
-    from opentelemetry.sdk.trace import SpanLimits, TracerProvider
+    from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
     from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
     class Exporter(SpanExporter):
         def export(self, spans: Any) -> SpanExportResult:
-            good = send(encode_spans(spans).SerializeToString())
+            request = encode_spans(spans)
+            for part in request.resource_spans:
+                for scope in part.scope_spans:
+                    for span in scope.spans:
+                        texts = [*span.attributes, *(a for e in span.events for a in e.attributes)]
+                        for a in texts:
+                            if len(a.value.string_value) > _ATTRIBUTE:
+                                a.value.string_value = _shorten(a.value.string_value)
+            good = send(request.SerializeToString())
             return SpanExportResult.SUCCESS if good else SpanExportResult.FAILURE
 
     provider = TracerProvider(
         # Not the parent's choice: an agent must not be able to switch the gateway's spans off.
         sampler=ALWAYS_ON,
         resource=Resource(_names(config, service)),
-        span_limits=SpanLimits(max_attribute_length=_ATTRIBUTE),
         shutdown_on_exit=True,
     )
     provider.add_span_processor(
@@ -102,6 +161,7 @@ class GatewayTracing:
     def __init__(self, config: SAFConfig, transport: httpx.BaseTransport | None = None) -> None:
         assert config.tracing is not None
         self.config = config
+        self.content = config.tracing.content
         url = config.tracing.endpoint
         self.url = url if urlsplit(url).path.strip("/") else url.rstrip("/") + "/v1/traces"
         headers = {k: ref.resolve() for k, ref in config.tracing.headers.items()}
@@ -130,7 +190,8 @@ class GatewayTracing:
         return error is None
 
     def event(self, event: str, fields: dict[str, Any]) -> None:
-        """An audit record as a span that ends now."""
+        """An audit record as a span that ends now. The log keeps the text of errors, but it
+        leaves this machine only with ``tracing.content``."""
         if event.startswith(_SKIP):
             return
         if (
@@ -138,8 +199,10 @@ class GatewayTracing:
             and not trace.get_current_span().get_span_context().is_valid
         ):
             return
+        if "error" in fields and not self.content:
+            fields = {**fields, "error": _error_type(str(fields["error"]))}
         end = time.time_ns()
-        out = event in ("llm.request", "llm.error", "tool.call", "tool.error")
+        out = event in ("llm.request", "llm.error", "tool.call", "tool.error", "egress.connect")
         span = self.tracer.start_span(
             f"gateway {event}",
             kind=SpanKind.CLIENT if out else SpanKind.INTERNAL,
@@ -199,8 +262,14 @@ async def traced_turn(
         "saf turn",
         kind=SpanKind.SERVER,
         attributes={"saf.session": session, "saf.step": step},
+        record_exception=False,  # with its text
+        set_status_on_exception=False,
     ) as span:
-        result = await run()
+        try:
+            result = await run()
+        except Exception as e:
+            span.set_status(Status(StatusCode.ERROR, type(e).__name__))
+            raise
         status = getattr(result, "status_code", 200)
         span.set_attribute("saf.status", status)
         if status >= 400:

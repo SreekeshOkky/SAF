@@ -345,45 +345,36 @@ def create_app(
         provider = canonical_provider(provider)
         upstream = upstreams.get(provider)
         request_id = uuid.uuid4().hex[:12]
-        if upstream is None:
-            audit.write("llm.denied", id=request_id, provider=provider, reason="unknown provider")
-            return JSONResponse({"error": f"provider {provider!r} is not configured"}, 404)
-        if not upstream.allows(request.method, path):
+        session = request.headers.get(SESSION_HEADER, "unknown")[:64]
+
+        def denied(reason: str, **more: Any) -> None:
             audit.write(
                 "llm.denied",
                 id=request_id,
                 provider=provider,
-                method=request.method,
-                path="/" + path,
-                reason="path not allowed",
+                session=session,
+                reason=reason,
+                **more,
             )
+
+        if upstream is None:
+            denied("unknown provider")
+            return JSONResponse({"error": f"provider {provider!r} is not configured"}, 404)
+        if not upstream.allows(request.method, path):
+            denied("path not allowed", method=request.method, path="/" + path)
             return JSONResponse(
                 {"error": f"{request.method} /{path} is not an allowed {provider} endpoint"}, 403
             )
-        session = request.headers.get(SESSION_HEADER, "unknown")[:64]
         if not await _a(state.known(session)):
-            audit.write(
-                "llm.denied",
-                id=request_id,
-                provider=provider,
-                session=session,
-                reason="unknown session",
-            )
+            denied("unknown session")
             return JSONResponse({"error": "unknown session"}, 403)
         refused = await _a(budget.check(session))
         if refused:
-            audit.write(
-                "llm.denied",
-                id=request_id,
-                provider=provider,
-                session=session,
-                reason="budget",
-                detail=refused,
-            )
+            denied("budget", detail=refused)
             return JSONResponse({"error": {"type": "saf_budget_exceeded", "message": refused}}, 429)
         key = keys.get(provider)
         if upstream.requires_key and not key:
-            audit.write("llm.denied", id=request_id, provider=provider, reason="no credential")
+            denied("no credential")
             return JSONResponse({"error": f"no credential for provider {provider!r}"}, 403)
 
         headers = {
@@ -409,6 +400,7 @@ def create_app(
                 "llm.error",
                 id=request_id,
                 provider=provider,
+                session=session,
                 method=request.method,
                 path="/" + path,
                 error=type(e).__name__,

@@ -10,6 +10,7 @@ depends_on:
   - "[[config-models]]"
 tested_by:
   - "[[test_compose]]"
+  - "[[test_tracing]]"
 ---
 
 Implements the [[Egress Allowlist]]. It resolves the name itself, refuses it if any address is private, and connects to the address it checked, so DNS cannot change in between. It does not look inside TLS. In a cluster it listens on TCP and wants the node token as proxy credentials.

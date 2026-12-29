@@ -145,7 +145,8 @@ class SandboxFiles(_Strict):
     max_bytes: int = 10 * 1024 * 1024
     """Bytes per run, all files together. ``limits.tmp`` applies as well."""
     max_total: int = 1024**3
-    """Bytes in ``dir``. When it is full, new files are refused until you clear it."""
+    """Bytes in ``dir``, where each file and folder takes at least 4 KiB.
+    When it is full, new files are refused until you clear it."""
 
     @field_validator("max_bytes", "max_total", mode="before")
     @classmethod
@@ -155,8 +156,16 @@ class SandboxFiles(_Strict):
     @field_validator("max_bytes")
     @classmethod
     def _fits_in_memory(cls, v: int) -> int:
-        if not 0 < v <= 100 * 1024 * 1024:
-            raise ValueError("max_bytes must be between 1 byte and 100MiB")
+        # The executor holds a run's files in memory, for up to four runs at once.
+        if not 0 < v <= 32 * 1024 * 1024:
+            raise ValueError("max_bytes must be between 1 byte and 32MiB")
+        return v
+
+    @field_validator("max_total")
+    @classmethod
+    def _room_for_a_file(cls, v: int) -> int:
+        if v < 1024 * 1024:
+            raise ValueError("max_total must be at least 1MiB")
         return v
 
 
@@ -200,6 +209,9 @@ class SandboxConfig(_Strict):
                 ) from e
             if req.url is not None:
                 raise ValueError(f"package {text!r} must come from the package index, not a URL")
+            if req.marker is not None:
+                # pip skips the package where the condition is false, without an error.
+                raise ValueError(f"package {text!r} must not have a condition (the part after `;`)")
             out.append(str(req))
         return sorted(set(out))
 
@@ -533,6 +545,13 @@ class ContainerLogs(_Strict):
     @classmethod
     def _size(cls, v: Any) -> int:
         return parse_size(v)
+
+    @field_validator("max_size")
+    @classmethod
+    def _large_enough(cls, v: int) -> int:
+        if v < 10_000:  # Docker refuses to start a container with 0 or less
+            raise ValueError("max_size must be at least 10,000")
+        return v
 
 
 class ComposeConfig(_Strict):

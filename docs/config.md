@@ -54,10 +54,10 @@ Provider aliases such as `google-gla` or `openai-chat` are read as their provide
 | `mounts` | `[]` | `{src, dst}` pairs, always read-only. `src` is relative to the config file and must exist. |
 | `scrub` | `true` | Copy mounts without credential files (`.env`, `.envrc`, `*.pem`, `credentials`, ...), credential folders (`.aws`, `.ssh`, `.config/gcloud`, `.config/gh`, ...) and symlinks, matching names case-insensitively. A mount that is itself inside a credential folder is refused. With `false`, `src` is bind-mounted as is and must be readable by `user`. |
 | `files` | off | `true`, or the settings below, to keep files the code writes. |
-| `files.dir` | `./outputs` | Where they are kept, relative to the config file. It may not hold the config or overlap a mount. |
+| `files.dir` | `./outputs` | Where they are kept, relative to the config file. It may not hold the config, overlap a mount, `.saf`, the audit log or a secret file, or be inside a folder for credentials such as `~/.ssh`. |
 | `files.max_files` | `20` | Files per run. |
-| `files.max_bytes` | `10MiB` | Bytes per run, all files together. At most `100MiB`; `limits.tmp` applies as well. |
-| `files.max_total` | `1GiB` | Bytes in `files.dir`. When it is full, new files are refused until you clear it. |
+| `files.max_bytes` | `10MiB` | Bytes per run, all files together. At most `32MiB`, because the executor holds them in memory; `limits.tmp` applies as well. |
+| `files.max_total` | `1GiB` | Bytes in `files.dir`, at least `1MiB`. Each file and folder counts as at least 4 KiB. When it is full, new files are refused until you clear it. |
 | `allow_unsandboxed` | `false` | Let the subprocess backend run without bubblewrap. Tests only. |
 
 ### `sandbox.files`
@@ -69,7 +69,7 @@ sandbox:
 
 The model is told to write files for you, such as charts and CSVs, to `/tmp/output`. After each run SAF copies them to `outputs/<session>/<run>/`, and `saf chat` and `saf run` print where each one is. The model gets only the names; later runs can't read the files.
 
-With `saf up`, each reply of the client API also lists the files its runs made, as `"files": [{"path": "<run>/<name>", "bytes": 123}]`. `GET /v1/sessions/<id>/files` lists all of a session's files (the newest 1,000), and `GET /v1/sessions/<id>/files/<path>` downloads one. Both work until the session ends. The copies in the folder stay until you delete them.
+With `saf up`, each reply of the client API also lists the files its runs made (an error reply too, if there are any), as `"files": [{"path": "<run>/<name>", "bytes": 123}]`. `GET /v1/sessions/<id>/files` lists all of a session's files (the newest 1,000), and `GET /v1/sessions/<id>/files/<path>` downloads one. Both work until the session ends. The copies in the folder stay until you delete them.
 
 - Links, sockets and names that could leave the folder are refused, and the model is told what was left out.
 - Files written before a time limit stopped the code are kept.
@@ -86,7 +86,7 @@ sandbox:
 
 Sandboxes have no network, so they can't install anything themselves. `saf up`, `saf run` and `saf chat` install the packages once, on top of `image`, into a local image named `saf-sandbox:<hash>`. A later start reuses it until `image` or `packages` changes. The model is told which packages it has.
 
-- Entries are names with an optional version, from PyPI. URLs, paths and pip options are refused.
+- Entries are names with an optional version, from PyPI. URLs, paths, pip options and conditions (`; sys_platform == ...`) are refused.
 - Only wheels are installed, so installing runs no code from a package. A package without a wheel for the image's Python fails the build.
 - A package without a version gets the newest one at build time and stays there. Pin versions if you need the same ones everywhere. To get newer ones, delete the image with `docker rmi` and start again.
 - Behind a TLS-inspecting proxy, set `compose.build_ca` or `SAF_BUILD_CA_CERT`; this build uses it too.
@@ -197,9 +197,9 @@ data: {"status": "done", "output": "The 50th prime is 229.", "usage": {...}}
 | `tool` | The agent calls a tool. If the tool needs approval, it has not run yet. |
 | `retry` | The last block was rejected, for example by an output check. The model answers again. |
 | `done` | The last event, with the same body as a reply without streaming, including `needs_approval`. |
-| `error` | The last event instead of `done`: `{"error": "...", "status": 502}`. |
+| `error` | The last event instead of `done`: `{"error": "...", "status": 502}`, with `files` if the turn left any. |
 
-An error before the first event is a plain JSON reply with its own status code. Lines that start with `:` keep the connection open; ignore them. Closing the connection does not stop the turn: it runs to its end and stays in the session.
+An error in the first second, such as a session that waits for approvals, is a plain JSON reply with its own status code. Later ones are `error` events, because the reply has begun by then. A step that takes longer than 15 minutes ends with an error. Lines that start with `:` keep the connection open; ignore them. Closing the connection does not stop the turn: it runs to its end and stays in the session.
 
 ## `history`
 
@@ -207,11 +207,12 @@ Every model call carries the whole chat, so a long session would end with the mo
 
 - The recent messages, and the question the agent is working on, stay whole.
 - Older messages become one line each: the first 300 characters of what you or the agent wrote, or the name of the tool it used. What tools returned is left out. When there are too many lines, the agent's go before yours.
+- Where instructions, tool definitions and the question fill most of `max_tokens`, the other messages may still take up half of it, so the agent does not lose each result as soon as it has it. A request can then be larger than `max_tokens`.
 - The agent can no longer see the rest, so tell it again about details from early in a long chat. The reply carries `"shortened": true` in the API, and `saf chat` prints a note.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `max_tokens` | 80% of the model's context window, or 100,000 when it is not known | Shorten when a request would be larger than this. At least 1,000. |
+| `max_tokens` | 80% of the model's context window, or 100,000 when it is not known | Shorten when a request would be larger than this. The instructions and tool definitions count too, so set it well above them: `saf validate` warns below 10,000. |
 
 `history: false` always sends every message in full.
 
@@ -232,14 +233,14 @@ tracing:
 | --- | --- | --- |
 | `endpoint` | | The collector's OTLP/HTTP address. A path is used as given; without one, `/v1/traces` is added. |
 | `headers` | none | Headers for the collector, each a secret reference. Only the gateway reads them. |
-| `content` | `false` | Also record prompts, answers, and what tools were given and returned. They then leave your machine for the collector. |
+| `content` | `false` | Also record prompts, answers, what tools were given and returned, and the text of errors. Without it a failed call shows only the kind of error; the audit log has the text. A value over 32,000 characters is shortened, the oldest messages first. They then leave your machine for the collector. |
 
 One trace covers one step of a session (a message, or the answers to approvals), with spans from two services:
 
-- `saf-gateway`: the turn, and what the gateway did itself, with the same fields as the audit log. The agent can't change or hide these.
+- `saf-gateway`: the turn, and what the gateway did itself, including model calls, tools, approvals and outbound connections, with the same fields as the audit log. The agent can't change or hide these.
 - `saf-agent`: the agent's own view, sent through the gateway. A compromised agent could make these up.
 
-Every span has `saf.session`, so you can find all the turns of a session. In the local profile there is no client API, so a trace starts with the agent's run. What happens inside a sandbox isn't traced; the span of the `run_python` call shows how long it took. A `traceparent` header on a client API request puts the turn in your own trace. When the collector is down, turns go on and the spans are lost; the audit log notes `trace.error` at most once a minute.
+Every span has `saf.session`, so you can find all the turns of a session. Outbound connections (`gateway egress.connect` and `egress.denied`) are the exception: they pass through the agent's proxy, which doesn't know the session, so each is a trace of its own. In the local profile there is no client API, so a trace starts with the agent's run. What happens inside a sandbox isn't traced; the span of the `run_python` call shows how long it took. A `traceparent` header on a client API request puts the turn in your own trace. When the collector is down, turns go on and the spans are lost; the audit log notes `trace.error` at most once a minute.
 
 In the `compose` and `cluster` profiles, `localhost` is the gateway's container. For a collector on your machine, use `http://host.docker.internal:4318` and `compose.extra_hosts: ["host.docker.internal:host-gateway"]`.
 
@@ -290,11 +291,11 @@ Settings for `saf up`. All optional.
 | `memory` | `512m` | Memory limit for each SAF service container. |
 | `pids` | `256` | Process limit for each SAF service container. |
 | `extra_hosts` | `[]` | Extra `host:ip` entries for the gateway, such as `host.docker.internal:host-gateway` for a model server on your machine. |
-| `logs.max_size`, `logs.max_files` | `10MiB`, `3` | How much Docker keeps of what each container prints (`saf logs`). `logs: false` leaves it to your Docker daemon's settings, for example when it sends logs elsewhere. |
+| `logs.max_size`, `logs.max_files` | `10MiB`, `3` | How much Docker keeps of what each container prints (`saf logs`). `max_size` is at least 10,000 bytes. `logs: false` leaves it to your Docker daemon's settings, for example when it sends logs elsewhere. |
 | `registry_image` | `pgvector/pgvector:pg17` | Image for the registry database when `tools.registry` has no `url`. |
 | `graph_image` | `neo4j:5-community` | Image for the graph database when `tools.graph` has no `url`. |
 
-`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs, secrets and database data (`.saf/data`, kept by `saf down`) to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
+`saf up` writes `compose.yaml`, a resolved `config.yaml`, the seccomp profile and folders for jobs, staging, audit logs, secrets and database data (`.saf/data`, kept by `saf down`) to `.saf/` next to your config. Don't edit them; edit your config and run `saf up` again. That replaces only the services whose config or keys changed; open chats in the `compose` profile end when the agent is replaced. Each service writes its audit log to its own folder, `.saf/audit/<service>/`, and sees only that folder, so a compromised executor cannot change the gateway's or the Docker proxy's records.
 
 ## `cluster`
 

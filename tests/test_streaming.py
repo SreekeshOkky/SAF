@@ -13,10 +13,16 @@ import time
 
 import httpx
 import pytest
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from pydantic_ai import RunContext
+from pydantic_ai.messages import NativeToolCallPart, PartStartEvent, TextPart, ThinkingPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.usage import RunUsage
 
 from saf.agent.builder import build_agent
 from saf.agent.server import create_app as create_agent_app
+from saf.agent.turns import _stream_to
 from saf.audit import AuditLog
 from saf.config import parse_config
 from saf.config.models import AuditConfig, BudgetConfig
@@ -25,7 +31,7 @@ from saf.gateway.client import create_client_app
 from saf.gateway.tools import SessionState
 from saf.gateway.usage import Budget
 from saf.remote import StackClient
-from saf.streaming import EventParser
+from saf.streaming import EventParser, ask_agent, respond
 
 from .conftest import ServerThread, free_port
 
@@ -119,6 +125,82 @@ def test_text_arrives_while_the_model_is_still_writing(tmp_path, sock_dir):
         assert reply["output"] == "Hello world\u2028\n"
         with s.stream("messages", {"prompt": "again"}) as r:  # the session still works
             assert parse(r.iter_lines())[-1][1]["output"] == reply["output"]
+
+
+def test_the_reply_begins_while_the_model_thinks(tmp_path, sock_dir, monkeypatch):
+    monkeypatch.setattr("saf.streaming.FIRST_WAIT", 0.1)
+    more = threading.Event()
+
+    async def model(messages, info):
+        while not more.is_set():
+            await asyncio.sleep(0.01)
+        raise RuntimeError("model is down")
+        yield ""
+
+    with Stack(tmp_path, sock_dir, model) as s:
+        with s.stream("messages", {"prompt": "hi"}) as r:
+            assert r.status_code == 200
+            lines = r.iter_lines()
+            assert next(lines).startswith(":")  # a keep-alive, before any event
+            more.set()
+            events = parse(lines)
+        # By now an error can only be an event.
+        assert events == [("error", {"error": "RuntimeError: model is down", "status": 502})]
+
+
+async def test_keep_alive_lines_do_not_extend_the_time_for_a_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr("saf.streaming.TURN_TIMEOUT", 0.3)
+
+    async def pings():
+        while True:
+            yield b": still working\n\n"
+            await asyncio.sleep(0.01)
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=pings())
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(agent), base_url="http://agent", timeout=5
+    ) as c:
+        with pytest.raises(httpx.ReadTimeout):
+            await asyncio.wait_for(ask_agent(c, "/turn", b"{}", lambda *_: None), 5)
+
+
+async def test_a_late_error_still_names_the_files(monkeypatch):
+    monkeypatch.setattr("saf.streaming.FIRST_WAIT", 0.01)
+
+    async def step(emit):
+        await asyncio.sleep(0.1)
+        return JSONResponse({"error": "down", "files": [{"path": "r/a", "bytes": 1}]}, 502)
+
+    request = Request({"type": "http", "headers": [(b"accept", b"text/event-stream")]})
+    reply = await respond(request, step)
+    lines = "".join([c.decode() async for c in reply.body_iterator]).split("\n")
+    [(kind, data)] = parse(lines)
+    assert kind == "error" and data["files"] == [{"path": "r/a", "bytes": 1}]
+
+
+async def test_text_parts_of_one_answer_are_one_block(capsys):
+    model = FunctionModel(stream_function=lambda *_: None)
+
+    async def events():
+        yield PartStartEvent(index=0, part=TextPart("One. "))
+        yield PartStartEvent(index=1, part=ThinkingPart("hm"))
+        yield PartStartEvent(index=2, part=TextPart("Two."))
+        yield PartStartEvent(index=3, part=NativeToolCallPart("web_search", {}))
+        yield PartStartEvent(index=4, part=TextPart("Three."))
+
+    printer = Printer("agent> ")
+    seen = []
+
+    def emit(kind, data):
+        seen.append(kind)
+        printer.event(kind, data)
+
+    await _stream_to(emit)(RunContext(deps=None, model=model, usage=RunUsage()), events())
+    assert seen == ["start", "text", "text", "start", "text"]
+    printer.finish({"output": "Three."})
+    assert capsys.readouterr().out == "agent> One. Two.\nagent> Three.\n"
 
 
 def approval_model():
@@ -221,6 +303,21 @@ def test_the_terminal_client_shows_each_part_once(tmp_path, sock_dir, monkeypatc
         reply = client.turn(s.sid, "hi", printer)
         printer.finish(reply)
     assert capsys.readouterr().out == f"agent> Let me check.\nagent> {reply['output']}\n"
+
+
+def test_the_model_cannot_send_terminal_codes_before_the_approval_prompt(capsys):
+    p = Printer()
+    p.event("start", {})
+    for piece in ("a\x1b", "[8mhidden\r\u202e", "\tnext\n\u0915\u094d\u200d\u0937"):
+        p.event("text", {"text": piece})
+    p.event("tool", {"tool": "x\x1b[2J"})
+    out, err = capsys.readouterr()
+    shown = "a\\u001b[8mhidden\\u000d\\u202e\tnext\n\u0915\u094d\u200d\u0937\n"
+    assert out == shown and err == "[tool: x\\u001b[2J]\n"
+    p.event("start", {})
+    p.event("text", {"text": "a\x1bb"})
+    p.finish({"output": "a\x1bb"})  # still known to be on the screen
+    assert capsys.readouterr().out == "a\\u001bb\n"
 
 
 def test_printer_adds_what_was_not_streamed(capsys):

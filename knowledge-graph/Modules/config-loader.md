@@ -11,6 +11,7 @@ depends_on:
   - "[[config-secrets]]"
   - "[[config-trifecta]]"
   - "[[providers]]"
+  - "[[sandbox-base]]"
 tested_by:
   - "[[test_capabilities]]"
   - "[[test_kubernetes]]"
